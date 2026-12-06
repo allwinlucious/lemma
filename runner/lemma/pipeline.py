@@ -278,7 +278,8 @@ class TaskPipeline:
     def _merge(self, tid: str, wt: Path, branch: str, base: str) -> Optional[str]:
         """Merge into the run branch. Returns None when merged, or the new base after a rebase."""
         run_head = gitops.head(self.repo, self.run_branch)
-        self.store.record_intent("merge_task", task=tid, expected=run_head)
+        self.store.record_intent("merge_task", task=tid, expected=run_head,
+                                 head=gitops.head(wt, "HEAD"))
         if run_head != base:
             self.store.clear_intent()
             try:

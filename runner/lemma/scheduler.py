@@ -139,7 +139,8 @@ class Scheduler:
         if base in gitops.checked_out_branches(self.repo):
             return self._leave(command, "base checked out")
         self.store.record_intent("merge_final", base=base,
-                                 expected=gitops.head(self.repo, base))
+                                 expected=gitops.head(self.repo, base),
+                                 run_head=gitops.head(self.repo, self.run_branch))
         self.base_wt.parent.mkdir(parents=True, exist_ok=True)
         try:
             gitops.git(self.repo, "worktree", "add", "-q", str(self.base_wt), base)
