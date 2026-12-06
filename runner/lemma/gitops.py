@@ -19,7 +19,7 @@ class MergeConflict(Exception):
 def git(repo: Path, *args: str, check: bool = True) -> str:
     p = subprocess.run(["git", "-C", str(repo)] + list(args),
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                       universal_newlines=True)
+                       encoding="utf-8", errors="replace")
     if check and p.returncode != 0:
         raise GitError("git %s failed (%d): %s" % (" ".join(args), p.returncode, p.stderr.strip()))
     return p.stdout.rstrip("\n")
@@ -51,9 +51,11 @@ def add_worktree(repo: Path, path: Path, branch: str, start: str) -> None:
 
 
 def remove_worktree(repo: Path, path: Path, delete_branch: Optional[str] = None) -> None:
-    git(repo, "worktree", "remove", "--force", str(path))
+    """Remove a worktree; an already-missing one is fine (stale entry is pruned)."""
+    if Path(path).exists():
+        git(repo, "worktree", "remove", "--force", str(path))
     git(repo, "worktree", "prune")
-    if delete_branch:
+    if delete_branch and git(repo, "branch", "--list", delete_branch):
         git(repo, "branch", "-D", delete_branch)
 
 
@@ -72,13 +74,14 @@ def diff(repo: Path, base: str, head_ref: str) -> str:
 
 
 def changed_files(repo: Path, base: str, head_ref: str) -> List[str]:
-    out = git(repo, "diff", "--name-only", "%s...%s" % (base, head_ref))
-    return [l for l in out.splitlines() if l]
+    out = git(repo, "diff", "--name-only", "-z", "%s...%s" % (base, head_ref))
+    return [f for f in out.split("\0") if f]
 
 
 def merge_into(wt: Path, branch: str, message: str) -> str:
     p = subprocess.run(["git", "-C", str(wt), "merge", "--no-ff", "-m", message, branch],
-                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       encoding="utf-8", errors="replace")
     if p.returncode != 0:
         git(wt, "merge", "--abort", check=False)
         raise MergeConflict("merge of %s failed: %s" % (branch, (p.stdout + p.stderr).strip()))

@@ -95,3 +95,33 @@ def test_prune_scoped_to_run_id(repo):
     gitops.add_worktree(repo, b, "lemma/t2", "main")
     gitops.prune_lemma_worktrees(repo, "run1")
     assert not a.exists() and b.exists()
+
+
+def test_changed_files_keeps_non_ascii_names_unquoted(repo):
+    path = _wt(repo)
+    (path / "héllo wörld.txt").write_text("x\n")
+    sha = gitops.commit_all(path, "add", [])
+    assert gitops.changed_files(repo, "main", sha) == ["héllo wörld.txt"]
+
+
+def test_git_decodes_utf8_regardless_of_locale(repo, monkeypatch):
+    import locale
+    gitops.git(repo, "commit", "-q", "--allow-empty", "-m", "café ☕")
+    ascii_only = lambda do_setlocale=True: "ascii"  # noqa: E731
+    monkeypatch.setattr(locale, "getpreferredencoding", ascii_only)
+    try:  # Python <= 3.9: TextIOWrapper asks _bootlocale
+        import _bootlocale
+        monkeypatch.setattr(_bootlocale, "getpreferredencoding", ascii_only)
+    except ImportError:
+        pass
+    assert gitops.git(repo, "log", "-1", "--format=%s") == "café ☕"
+
+
+def test_remove_worktree_tolerates_missing_worktree(repo):
+    import shutil
+    path = _wt(repo)
+    shutil.rmtree(str(path))
+    gitops.remove_worktree(repo, path, delete_branch="lemma/t1")
+    assert gitops.git(repo, "branch", "--list", "lemma/t1") == ""
+    assert path.resolve() not in [p.resolve() for p in gitops._worktrees(repo)[0]]
+    gitops.remove_worktree(repo, path, delete_branch="lemma/t1")  # idempotent
