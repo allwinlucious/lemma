@@ -19,7 +19,8 @@ def main():
     with open(os.environ["LEMMA_FAKE_LOG"], "a") as f:
         f.write(json.dumps({"cli": cli, "argv": [cli] + args, "stdin_len": len(stdin),
                             "stdin": stdin.decode("utf-8", "replace"),
-                            "cwd": os.getcwd()}) + "\n")
+                            "cwd": os.getcwd(),
+                            "cwd_files": sorted(os.listdir("."))}) + "\n")
     idx_path = scen + ".idx"
     idx = {}
     if os.path.exists(idx_path):

@@ -173,11 +173,13 @@ def test_blind_reviewer_sees_only_diff(make_manifest, repo, fake_path, monkeypat
             panel=("robustness_blind",))
     assert r.execute() == "merged"
     row = r.log("claude")[0]
-    assert os.listdir(row["cwd"]) == ["diff.patch"]
-    with open(os.path.join(row["cwd"], "diff.patch")) as f:
-        assert "feature.txt" in f.read()
+    assert row["cwd_files"] == ["diff.patch"]
+    cwd = os.path.realpath(row["cwd"])
+    assert not cwd.startswith(os.path.realpath(str(repo)) + os.sep)
+    assert not os.path.exists(cwd)  # removed afterwards
     assert "built it" not in row["stdin"]  # no submission, no brief: only the diff
     assert "make feature.txt say ok" not in row["stdin"]
+    assert "feature.txt" in (r.run_dir / "tasks" / "T1" / "diff-0.patch").read_text()
 
 
 def test_builder_self_commit_and_untracked_files_are_captured(make_manifest, repo, fake_path,
@@ -224,6 +226,95 @@ def test_run_branch_moved_rebases_without_consuming_round(make_manifest, repo, f
     assert r.task()["rounds"] == 0
     assert len(r.log("claude")) == 2  # re-reviewed on the rebased revision
     assert r.show("other.txt") == "other" and r.show("feature.txt") == "ok"
+
+
+def test_reviewer_skips_every_author_family(make_manifest, repo, fake_path, monkeypatch):
+    agy = {"cli": "agy", "model": "gemini-3", "effort": "high", "family": "gemini"}
+    limited = {"cli": "codex", "exit": 1, "stderr": "429 rate limit exceeded"}
+    claude_fix = {"cli": "claude", "write": {"feature.txt": "ok\n"}, "stdout": "fixed"}
+    agy_review = {"cli": "agy", "stdout": "fine\nVERDICT: APPROVE\n"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build("bad\n"), limited, limited, claude_fix, agy_review],
+            lineup={"builder": [CODEX, CLAUDE],
+                    "reviewers": {"requirements_logic": [CODEX, agy]}})
+    assert r.execute() == "merged"
+    t = r.task()
+    assert t["slots"]["fixer"]["family"] == "claude"
+    assert t["slots"]["reviewer:requirements_logic"]["family"] == "gemini"
+    assert len(r.log("codex")) == 3  # build + 2 rate-limited fix attempts; never as reviewer
+
+
+def test_repeated_error_moves_builder_to_next_slot(make_manifest, repo, fake_path, monkeypatch):
+    boom = {"cli": "codex", "exit": 1, "stderr": "boom"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), boom, boom, build(), review("APPROVE")],
+            lineup={"builder": [dict(CODEX, model="gpt-a"), dict(CODEX, model="gpt-b")]})
+    assert r.execute() == "merged"
+    models = [row["argv"][row["argv"].index("-m") + 1] for row in r.log("codex")]
+    assert models == ["gpt-a", "gpt-a", "gpt-b"]
+    assert r.task()["rounds"] == 0
+
+
+def test_repeated_error_moves_reviewer_to_next_slot(make_manifest, repo, fake_path, monkeypatch):
+    boom = {"cli": "claude", "exit": 1, "stderr": "boom", "stdout": "VERDICT: APPROVE\n"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build(), boom, boom, review("APPROVE")],
+            lineup={"reviewers": {"requirements_logic": [CLAUDE, dict(CLAUDE, model="sonnet")]}})
+    assert r.execute() == "merged"
+    models = [row["argv"][row["argv"].index("--model") + 1] for row in r.log("claude")]
+    assert models == ["opus", "opus", "sonnet"]
+    assert r.task()["rounds"] == 0
+
+
+def test_verdict_only_counts_from_ok_run(make_manifest, repo, fake_path, monkeypatch):
+    boom = {"cli": "claude", "exit": 1, "stderr": "boom", "stdout": "VERDICT: APPROVE\n"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build(), boom, boom],
+            lineup={"reviewers": {"requirements_logic": [CLAUDE]}})
+    assert r.execute() == "failed"  # an errored run's VERDICT line is not an approval
+    assert "feature.txt" not in r.run_files()
+
+
+def test_no_acceptance_tests_fails(make_manifest, repo, fake_path, monkeypatch):
+    lazy = {"cli": "agy", "stdout": "nothing to do"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [lazy, build(), review("APPROVE")])
+    assert r.execute() == "failed"
+    assert "test-writer produced no acceptance tests" in r.task()["notes"]
+    assert r.log("codex") == []
+
+
+def test_empty_panel_fails(make_manifest, repo, fake_path, monkeypatch):
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build()], panel=())
+    assert r.execute() == "failed"
+    assert "no reviewers in panel" in r.task()["notes"]
+    assert "feature.txt" not in r.run_files()
+
+
+def test_review_reports_saved_and_artifacts_unique_across_rebase(make_manifest, repo, fake_path,
+                                                                 monkeypatch):
+    junk = {"cli": "claude", "stdout": "hmm"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build(), junk, review("APPROVE"), review("APPROVE")])
+    run_wt = paths(r.m)["run_wt"]
+    real_review = r.pipe._review
+
+    def review_then_move_run_branch(*a, **kw):
+        out = real_review(*a, **kw)
+        if len(r.log("claude")) == 2:
+            (run_wt / "other.txt").write_text("other\n")
+            gitops.commit_all(run_wt, "other task", [])
+        return out
+
+    r.pipe._review = review_then_move_run_branch
+    assert r.execute() == "merged"
+    names = sorted(os.listdir(str(r.run_dir / "tasks" / "T1")))
+    reviews = [n for n in names if n.startswith("review-")]
+    diffs = [n for n in names if n.startswith("diff-")]
+    assert len(reviews) == 3 and len(set(reviews)) == 3
+    assert "review-0-0-requirements_logic.md" in reviews
+    assert "review-0-1-requirements_logic.md" in reviews
+    assert len(diffs) == 2
+    assert "hmm" in (r.run_dir / "tasks" / "T1" / "review-0-0-requirements_logic.md").read_text()
 
 
 def test_slots_exhausted_fails_with_note(make_manifest, repo, fake_path, monkeypatch):

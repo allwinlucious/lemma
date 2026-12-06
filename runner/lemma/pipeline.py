@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import shutil
+import tempfile
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Collection, Dict, List, Optional, Tuple
 
 from . import NAME, gitops
 from .adapters import get_adapter
@@ -16,7 +17,7 @@ from .verdict import panel_decision, parse_verdict
 SUBMISSION = ".%s-submission.md" % NAME
 EXCLUDE = [SUBMISSION, ".%s-prompt.md" % NAME]
 BLIND = "robustness_blind"
-_RETRY_SAME = (RunStatus.RATE_LIMITED, RunStatus.TIMEOUT)
+_RETRY_SAME = (RunStatus.RATE_LIMITED, RunStatus.TIMEOUT)  # retried after backoff_s
 
 
 class SlotsExhausted(Exception):
@@ -65,10 +66,23 @@ class TaskPipeline:
     # --- goldfish calls ----------------------------------------------------
 
     def call_slot(self, task_id: str, role: str, persona: Optional[str], slots: List[dict],
-                  cwd: Path, prompt: str, author_family: Optional[str]) -> Tuple[RunResult, dict]:
+                  cwd: Path, prompt: str,
+                  author_family: Optional[Collection[str]]) -> Tuple[RunResult, dict]:
+        """Run the first usable slot; returns only OK results.
+
+        author_family: a family, or a collection of families, that must not be used.
+        RATE_LIMITED/TIMEOUT retry the same slot once after backoff_s, ERROR retries it
+        once at once; a second failure, AUTH_ERROR or a CLI that cannot start moves on.
+        """
         key = role if persona is None else "%s:%s" % (role, persona)
+        if author_family is None:
+            excluded = set()
+        elif isinstance(author_family, str):
+            excluded = {author_family}
+        else:
+            excluded = set(author_family)
         for slot in slots:
-            if author_family is not None and not independent(slot, {"family": author_family}):
+            if any(not independent(slot, {"family": f}) for f in excluded):
                 continue
             adapter = get_adapter(slot["cli"])
             res = None
@@ -79,17 +93,17 @@ class TaskPipeline:
                     self.store.log(task_id, "%s: %s/%s cannot start: %s"
                                    % (key, slot["cli"], slot["model"], e))
                     break
-                if res.status in _RETRY_SAME and attempt == 0:
-                    self.store.log(task_id, "%s: %s on %s/%s, retrying once"
-                                   % (key, res.status.value, slot["cli"], slot["model"]))
+                if res.status == RunStatus.OK:
+                    used = dict(self.store.load()["tasks"][task_id].get("slots") or {})
+                    used[key] = slot
+                    self.store.set_task(task_id, slots=used)
+                    return res, slot
+                if res.status == RunStatus.AUTH_ERROR or attempt == 1:
+                    break
+                self.store.log(task_id, "%s: %s on %s/%s, retrying once"
+                               % (key, res.status.value, slot["cli"], slot["model"]))
+                if res.status in _RETRY_SAME:
                     time.sleep(self.backoff_s)
-                    continue
-                break
-            if res is not None and res.status in (RunStatus.OK, RunStatus.ERROR):
-                used = dict(self.store.load()["tasks"][task_id].get("slots") or {})
-                used[key] = slot
-                self.store.set_task(task_id, slots=used)
-                return res, slot
             self.store.log(task_id, "%s: giving up on %s/%s (%s)"
                            % (key, slot["cli"], slot["model"],
                               res.status.value if res else "not started"))
@@ -151,6 +165,8 @@ class TaskPipeline:
 
     def _run(self, task: dict) -> str:
         tid = task["id"]
+        if not task.get("panel"):
+            raise _TaskFailed("no reviewers in panel")
         lineup = self.m["lineup"][tid]
         wt, branch = task_wt(self.m, tid), task_branch(self.m, tid)
         tdir = self.run_dir / "tasks" / tid
@@ -174,6 +190,8 @@ class TaskPipeline:
         acc = gitops.changed_files(wt, base, "HEAD")
         acc_blobs = {f: self._blob(wt, f) for f in acc}
         self.store.set_task(tid, acceptance_files=acc)
+        if not acc:
+            raise _TaskFailed("test-writer produced no acceptance tests")
         if self._checks(wt)[0]:
             self._note(tid, "acceptance tests passed before implementation")
 
@@ -183,23 +201,26 @@ class TaskPipeline:
                       ponytail=bool(self.m.get("ponytail")))
         _, author = self.call_slot(tid, "builder", None, builders, wt, render("builder", **coding),
                                    writer["family"])
+        authors = {author["family"]}  # every builder/fixer family: no reviewer may share one
         submission = self._take_submission(wt, tdir, 0)
         gitops.commit_all(wt, "%s(%s): build" % (NAME, tid), EXCLUDE)
 
-        rounds = 0
+        rounds = rebases = 0
         while True:
             # 3. checking, 4. in_review
             self.store.set_task(tid, state="checking")
             green, findings = self._checks(wt)
             if green:
                 self.store.set_task(tid, state="in_review")
-                decision, findings = self._review(task, lineup, wt, tdir, rounds, base, acc_blobs,
-                                                  submission, author["family"], common)
+                tag = "%d" % rounds if not rebases else "%d.rebase%d" % (rounds, rebases)
+                decision, findings = self._review(task, lineup, wt, tdir, tag, base, acc_blobs,
+                                                  submission, authors, common)
                 if decision == "approve":
                     new_base = self._merge(tid, wt, branch, base)
                     if new_base is None:
                         return "merged"
                     base = new_base  # rebased onto a moved run branch: re-check, same round
+                    rebases += 1
                     continue
             # 5. fixing
             if rounds >= int(self.limits["task_rounds"]):
@@ -210,40 +231,45 @@ class TaskPipeline:
             _, author = self.call_slot(tid, "fixer", None, fix_slots, wt,
                                        render("fixer", findings=findings, **coding),
                                        writer["family"])
+            authors.add(author["family"])
             submission = self._take_submission(wt, tdir, rounds)
             gitops.commit_all(wt, "%s(%s): fix %d" % (NAME, tid, rounds), EXCLUDE)
 
-    def _review(self, task, lineup, wt, tdir, rnd, base, acc_blobs, submission, author_family,
+    def _review(self, task, lineup, wt, tdir, tag, base, acc_blobs, submission, authors,
                 common) -> Tuple[str, str]:
         tid = task["id"]
-        diff_path = tdir / ("diff-%d.patch" % rnd)
+        diff_path = tdir / ("diff-%s.patch" % tag)
         diff_path.write_text(gitops.diff(wt, base, "HEAD") + "\n", encoding="utf-8")
         red_flags = self._red_flags(wt, acc_blobs)
         verdicts, reports = {}, []
-        for persona in task.get("panel") or []:
-            if persona == BLIND:
-                cwd = tdir / ("blind-%d" % rnd)
-                shutil.rmtree(str(cwd), ignore_errors=True)
-                cwd.mkdir(parents=True)
-                shutil.copyfile(str(diff_path), str(cwd / "diff.patch"))
-                role, prompt = "blind_reviewer", render("reviewer_blind", diff_path="diff.patch")
+        for persona in task["panel"]:
+            blind_dir = None
+            if persona == BLIND:  # outside the repo, nothing but the diff
+                blind_dir = Path(tempfile.mkdtemp(prefix="%s-blind-" % NAME))
+                shutil.copyfile(str(diff_path), str(blind_dir / "diff.patch"))
+                cwd, role = blind_dir, "blind_reviewer"
+                prompt = render("reviewer_blind", diff_path="diff.patch")
             else:
                 cwd, role = wt, "reviewer"
                 prompt = render("reviewer", persona=persona_text(persona), submission=submission,
                                 diff_path=str(diff_path), red_flags=red_flags, **common)
             verdict, output = None, ""
-            for _ in range(1 + int(self.limits.get("verdict_retries", 1))):
-                res, _ = self.call_slot(tid, role, persona, lineup["reviewers"][persona], cwd,
-                                        prompt, author_family)
-                output = res.output
-                verdict = parse_verdict(output)
-                if verdict is not None:
-                    break
+            try:
+                for attempt in range(1 + int(self.limits.get("verdict_retries", 1))):
+                    res, _ = self.call_slot(tid, role, persona, lineup["reviewers"][persona], cwd,
+                                            prompt, authors)
+                    output = res.output
+                    (tdir / ("review-%s-%d-%s.md" % (tag, attempt, persona))).write_text(
+                        output, encoding="utf-8")
+                    verdict = parse_verdict(output) if res.status == RunStatus.OK else None
+                    if verdict is not None:
+                        break
+            finally:
+                if blind_dir is not None:
+                    shutil.rmtree(str(blind_dir), ignore_errors=True)
             verdicts[persona] = verdict
             reports.append("## Review: %s (%s)\n%s"
                            % (persona, verdict or "no verdict", output.strip()))
-        if not verdicts:  # no panel configured: green checks are the bar
-            return "approve", ""
         return panel_decision(verdicts), "\n\n".join(reports)
 
     def _merge(self, tid: str, wt: Path, branch: str, base: str) -> Optional[str]:
