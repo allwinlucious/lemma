@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import sys
+
 
 def _run() -> None:
-    from lemma import cli  # arrives in a later task
+    from lemma import cli
 
-    cli.main()
+    sys.exit(cli.main())
 
 
 if __name__ == "__main__":
