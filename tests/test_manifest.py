@@ -102,3 +102,73 @@ def test_load_manifest_lists_problems(tmp_path, make_manifest):
     assert "checks" in str(e.value) and "remote" in str(e.value)
     p.write_text(json.dumps(make_manifest()))
     assert load_manifest(p)["run_id"] == "20261206-demo"
+
+
+# --- review round 1 ---
+
+def test_final_test_writer_same_family_as_lead_rejected(make_manifest):
+    m = make_manifest()
+    m["lineup"]["_final"]["test_writer"][0]["family"] = "claude"
+    assert has(validate(m), "independence", "_final", "lead")
+
+
+def test_missing_final_rejected(make_manifest):
+    m = make_manifest()
+    del m["lineup"]["_final"]
+    assert has(validate(m), "_final")
+
+
+def test_missing_or_bad_lead_rejected(make_manifest):
+    m = make_manifest()
+    del m["lead"]
+    assert has(validate(m), "lead")
+    assert has(validate(make_manifest(lead={"cli": "claude"})), "lead")
+
+
+def test_duplicate_and_missing_task_ids_rejected(make_manifest):
+    m = make_manifest(tasks=[task("T1"), task("T1")])
+    assert has(validate(m), "duplicate", "T1")
+    t = task("T1")
+    del t["id"]
+    assert has(validate(make_manifest(tasks=[t])), "id")
+
+
+def _mut(fn):
+    def apply(m):
+        fn(m)
+        return m
+    return apply
+
+
+MALFORMED = [
+    lambda m: m.update(lineup=[]),
+    lambda m: m["lineup"].update(_final=[]),
+    lambda m: m["lineup"].update(_final={"test_writer": "x"}),
+    lambda m: m["lineup"]["T1"].update(reviewers=[]),
+    lambda m: m["lineup"]["T1"].update(reviewers={"security": 5}),
+    lambda m: m["lineup"].update(T1="x"),
+    lambda m: m["tasks"][0].update(panel="requirements_logic"),
+    lambda m: m["tasks"][0].update(panel=[["a"]]),
+    lambda m: m.update(tasks=["x"]),
+    lambda m: m.update(tasks="x"),
+    lambda m: m.update(requirements=["x"]),
+    lambda m: m.update(requirements="x"),
+    lambda m: m.update(checks=["x"]),
+    lambda m: m.update(checks="x"),
+    lambda m: m["tasks"][0].update(id=["T1"]),
+    lambda m: m["tasks"][0].update(depends_on=[["T1"]]),
+    lambda m: m["tasks"][0].update(depends_on="T1"),
+    lambda m: m["tasks"][0].update(requirements=[{"a": 1}]),
+    lambda m: m["tasks"][0].update(requirements="R1"),
+    lambda m: m["requirements"].append({"id": ["R2"]}),
+    lambda m: m.update(lead="x"),
+    lambda m: m["lineup"]["T1"].update(builder=["x"]),
+    lambda m: m["lineup"]["T1"].update(builder=[{"family": ["g"]}]),
+]
+
+
+@pytest.mark.parametrize("i", range(len(MALFORMED)))
+def test_malformed_shapes_report_problems_without_raising(make_manifest, i):
+    m = make_manifest()
+    MALFORMED[i](m)
+    assert validate(m)

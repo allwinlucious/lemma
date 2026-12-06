@@ -46,6 +46,70 @@ def _find_cycle(deps):
     return any(visit(n) for n in deps)
 
 
+def _dicts(label, items, problems):
+    """Return the dict entries of a list, reporting anything else."""
+    if not isinstance(items, list):
+        problems.append("%s must be a list" % label)
+        return []
+    out = []
+    for i, x in enumerate(items):
+        if isinstance(x, dict):
+            out.append(x)
+        else:
+            problems.append("%s[%d] must be an object" % (label, i))
+    return out
+
+
+def _strs(label, items, problems):
+    if not isinstance(items, list):
+        problems.append("%s must be a list" % label)
+        return []
+    out = []
+    for x in items:
+        if isinstance(x, str):
+            out.append(x)
+        else:
+            problems.append("%s: entries must be strings" % label)
+    return out
+
+
+def _check_lineup_task(tid, t, entry, problems):
+    builders = []
+    if "builder" in entry:
+        builders = _slot_list("lineup.%s.builder" % tid, entry["builder"], problems)
+    else:
+        problems.append("lineup.%s.builder is missing" % tid)
+    writers = []
+    if "test_writer" in entry:
+        writers = _slot_list("lineup.%s.test_writer" % tid, entry["test_writer"], problems)
+    else:
+        problems.append("lineup.%s.test_writer is missing" % tid)
+    bfam = builders[0]["family"] if builders else None
+    for s in writers:
+        if s["family"] == bfam:
+            problems.append("independence: lineup.%s.test_writer family %s equals builder family" % (tid, bfam))
+    reviewers = entry.get("reviewers", {})
+    if not isinstance(reviewers, dict):
+        problems.append("lineup.%s.reviewers must be an object" % tid)
+        reviewers = {}
+    panel = t.get("panel", [])
+    if not isinstance(panel, list):
+        problems.append("task %s: panel must be a list" % tid)
+        panel = []
+    for p in panel:
+        if not isinstance(p, str) or p not in PERSONAS:
+            problems.append("task %s: unknown persona %s" % (tid, p))
+        elif p not in reviewers:
+            problems.append("lineup.%s.reviewers.%s is missing" % (tid, p))
+    for p, slots in reviewers.items():
+        if p not in PERSONAS:
+            problems.append("lineup.%s.reviewers: unknown persona %s" % (tid, p))
+        for s in _slot_list("lineup.%s.reviewers.%s" % (tid, p), slots, problems):
+            if s["family"] == bfam:
+                problems.append("independence: lineup.%s.reviewers.%s family %s equals builder family"
+                                % (tid, p, bfam))
+
+
 def validate(data):
     problems = []
     if data.get("schema") != 1:
@@ -55,23 +119,50 @@ def validate(data):
     for key in ("run_id", "repo", "base_branch"):
         if not data.get(key):
             problems.append("%s is required" % key)
-    if not data.get("checks"):
-        problems.append("checks must not be empty")
 
-    reqs = [r.get("id") for r in data.get("requirements") or []]
-    tasks = data.get("tasks") or []
+    checks = data.get("checks")
+    if not checks:
+        problems.append("checks must not be empty")
+    else:
+        _dicts("checks", checks, problems)
+
+    lead = data.get("lead")
+    lead_fam = None
+    if isinstance(lead, dict) and _slot_list("lead", [lead], problems):
+        lead_fam = lead["family"]
+    elif not isinstance(lead, dict):
+        problems.append("lead must be a slot object")
+
+    reqs = [r.get("id") for r in _dicts("requirements", data.get("requirements", []), problems)]
+    for r in reqs:
+        if not isinstance(r, str):
+            problems.append("requirement ids must be strings")
+    reqs = [r for r in reqs if isinstance(r, str)]
+
+    raw_tasks = data.get("tasks")
+    tasks = _dicts("tasks", raw_tasks, problems)
     if not tasks:
         problems.append("tasks must not be empty")
-    ids = [t.get("id") for t in tasks]
+    ids = []
+    for t in tasks:
+        tid = t.get("id")
+        if not isinstance(tid, str) or not tid:
+            problems.append("every task needs a string id")
+        elif tid in ids:
+            problems.append("duplicate task id %s" % tid)
+        else:
+            ids.append(tid)
     covered = set()
     deps = {}
     for t in tasks:
         tid = t.get("id")
-        deps[tid] = list(t.get("depends_on") or [])
+        if not isinstance(tid, str) or not tid:
+            continue
+        deps[tid] = _strs("task %s depends_on" % tid, t.get("depends_on", []), problems)
         for d in deps[tid]:
             if d not in ids:
                 problems.append("task %s depends on unknown task %s" % (tid, d))
-        for r in t.get("requirements") or []:
+        for r in _strs("task %s requirements" % tid, t.get("requirements", []), problems):
             covered.add(r)
             if r not in reqs:
                 problems.append("task %s requires unknown requirement %s" % (tid, r))
@@ -81,37 +172,27 @@ def validate(data):
     if _find_cycle(deps):
         problems.append("tasks have a dependency cycle")
 
-    lineup = data.get("lineup") or {}
+    lineup = data.get("lineup")
+    if not isinstance(lineup, dict):
+        problems.append("lineup must be an object")
+        lineup = {}
     for t in tasks:
         tid = t.get("id")
+        if not isinstance(tid, str) or not tid:
+            continue
         entry = lineup.get(tid)
         if not isinstance(entry, dict):
-            problems.append("lineup.%s is missing" % tid)
+            problems.append("lineup.%s is missing or not an object" % tid)
             continue
-        builders = _slot_list("lineup.%s.builder" % tid, entry.get("builder"), problems) \
-            if "builder" in entry else (problems.append("lineup.%s.builder is missing" % tid) or [])
-        writers = _slot_list("lineup.%s.test_writer" % tid, entry.get("test_writer"), problems) \
-            if "test_writer" in entry else (problems.append("lineup.%s.test_writer is missing" % tid) or [])
-        bfam = builders[0]["family"] if builders else None
-        for s in writers:
-            if s["family"] == bfam:
-                problems.append("independence: lineup.%s.test_writer family %s equals builder family" % (tid, bfam))
-        reviewers = entry.get("reviewers") or {}
-        for p in t.get("panel") or []:
-            if p not in PERSONAS:
-                problems.append("task %s: unknown persona %s" % (tid, p))
-            elif p not in reviewers:
-                problems.append("lineup.%s.reviewers.%s is missing" % (tid, p))
-        for p, slots in reviewers.items():
-            if p not in PERSONAS:
-                problems.append("lineup.%s.reviewers: unknown persona %s" % (tid, p))
-            for s in _slot_list("lineup.%s.reviewers.%s" % (tid, p), slots, problems):
-                if s["family"] == bfam:
-                    problems.append("independence: lineup.%s.reviewers.%s family %s equals builder family"
-                                    % (tid, p, bfam))
+        _check_lineup_task(tid, t, entry, problems)
     final = lineup.get("_final")
-    if final is not None:
-        _slot_list("lineup._final.test_writer", final.get("test_writer"), problems)
+    if not isinstance(final, dict) or "test_writer" not in final:
+        problems.append("lineup._final.test_writer is required")
+    else:
+        for s in _slot_list("lineup._final.test_writer", final["test_writer"], problems):
+            if s["family"] == lead_fam:
+                problems.append("independence: lineup._final.test_writer family %s equals lead family"
+                                % lead_fam)
     return problems
 
 
