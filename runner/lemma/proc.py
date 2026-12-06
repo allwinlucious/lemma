@@ -139,6 +139,13 @@ class Supervisor:
         finally:
             with self._lock:
                 self._live.pop(pgid, None)
+                closed = self._closed
+        if closed:
+            # Shut down from another thread (parent died): this result comes from a child we
+            # killed. Returning it would let the caller act on it (e.g. mark a task failed)
+            # before the process exits, so make sure every group is gone and exit instead.
+            self.kill_all()
+            sys.exit(EXIT_KILLED)
         return Result(
             exit_code=proc.returncode,
             stdout=(out or b"").decode("utf-8", errors="replace"),

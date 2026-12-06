@@ -152,3 +152,26 @@ def test_signal_during_spawn_is_deferred_and_child_killed(tmp_path, monkeypatch)
         sup.run(["sleep", "300"], tmp_path, 600)
     assert exc.value.code == 143
     assert _wait_gone([spawned[0].pid], 7)
+
+
+def test_run_does_not_return_a_result_once_shut_down(tmp_path):
+    """After kill_all() from another thread (parent died), the caller must not act on the
+    killed child's result (e.g. mark a task failed): run() exits instead of returning."""
+    import threading
+    sup = Supervisor()
+    outcome = {}
+
+    def call():
+        try:
+            outcome["result"] = sup.shell("echo $$ > pid; exec sleep 300", tmp_path, 600)
+        except SystemExit as e:
+            outcome["exit"] = e.code
+
+    t = threading.Thread(target=call)
+    t.start()
+    spid = _wait_pid_in(tmp_path / "pid")
+    sup.kill_all()
+    t.join(10)
+    assert not t.is_alive()
+    assert outcome == {"exit": 143}
+    assert _wait_gone([spid], 7)
