@@ -5,6 +5,9 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
+from lemma import proc as proc_mod
 from lemma.proc import Result, Supervisor
 
 RUNNER_DIR = str(Path(__file__).resolve().parent.parent / "runner")
@@ -111,14 +114,41 @@ def test_parent_death_kills_children(tmp_path):
             inter.kill()
 
 
-def test_sigterm_kills_children(tmp_path):
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_signal_kills_children(tmp_path, sig):
     helper = _write_helper(tmp_path)
     h = subprocess.Popen([sys.executable, str(helper)], cwd=str(tmp_path))
     try:
         spid = _wait_pid_in(tmp_path / "pidfile")
-        h.send_signal(signal.SIGTERM)
+        h.send_signal(sig)
         assert h.wait(timeout=10) == 143
         assert _wait_gone([spid], 10)
     finally:
         if h.poll() is None:
             h.kill()
+
+
+def test_run_refused_after_kill_all(tmp_path):
+    sup = Supervisor()
+    sup.kill_all()
+    with pytest.raises(RuntimeError):
+        sup.shell("true", tmp_path, 10)
+
+
+def test_signal_during_spawn_is_deferred_and_child_killed(tmp_path, monkeypatch):
+    """A signal after fork but before registration must not orphan the child."""
+    sup = Supervisor()
+    real_popen = subprocess.Popen
+    spawned = []
+
+    def popen_then_signal(*a, **k):
+        p = real_popen(*a, **k)
+        spawned.append(p)
+        sup._on_signal(signal.SIGTERM, None)  # handler fires mid-spawn
+        return p
+
+    monkeypatch.setattr(proc_mod.subprocess, "Popen", popen_then_signal)
+    with pytest.raises(SystemExit) as exc:
+        sup.run(["sleep", "300"], tmp_path, 600)
+    assert exc.value.code == 143
+    assert _wait_gone([spawned[0].pid], 7)

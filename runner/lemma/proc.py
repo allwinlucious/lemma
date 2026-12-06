@@ -57,6 +57,13 @@ class Supervisor:
         self._lock = threading.RLock()
         self._live: Dict[int, subprocess.Popen] = {}
         self._closed = False
+        # Invariant: while a thread is spawning, a child may exist that is not yet
+        # in _live. A signal handled on that same thread in that window is deferred
+        # (_pending_exit) and acted on by run() right after registration, so
+        # kill_all() never misses it. (Other threads' spawns hold the lock, so
+        # kill_all() simply waits for them to register.)
+        self._spawning: Optional[int] = None  # thread ident of the spawner
+        self._pending_exit = False
 
     # --- group killing -------------------------------------------------
 
@@ -90,16 +97,25 @@ class Supervisor:
         """Run argv in its own process group. `env` is merged over os.environ."""
         full_env = None if env is None else {**os.environ, **env}
         start = time.monotonic()
-        with self._lock:
-            if self._closed:
-                raise RuntimeError("supervisor is shutting down")
-            proc = subprocess.Popen(
-                argv, cwd=str(cwd), env=full_env,
-                stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                start_new_session=True)
-            pgid = proc.pid  # session leader: pgid == pid
-            self._live[pgid] = proc
+        try:
+            with self._lock:
+                if self._closed:
+                    raise RuntimeError("supervisor is shutting down")
+                self._spawning = threading.get_ident()
+                try:
+                    proc = subprocess.Popen(
+                        argv, cwd=str(cwd), env=full_env,
+                        stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        start_new_session=True)
+                    pgid = proc.pid  # session leader: pgid == pid
+                    self._live[pgid] = proc
+                finally:
+                    self._spawning = None
+        finally:
+            if self._pending_exit:  # a signal was deferred during spawn
+                self.kill_all()
+                sys.exit(EXIT_KILLED)
         timed_out = False
         try:
             data = stdin.encode() if stdin is not None else None
@@ -135,17 +151,20 @@ class Supervisor:
 
     # --- lifetime ----------------------------------------------------------
 
+    def _on_signal(self, signum, frame) -> None:
+        if self._spawning == threading.get_ident():  # child may be unregistered: defer to run()
+            self._pending_exit = True
+            return
+        self.kill_all()
+        sys.exit(EXIT_KILLED)
+
     def install(self) -> None:
         """Kill all children on SIGTERM/SIGHUP/SIGINT or when our parent dies.
 
         Must be called from the main thread (signal handlers live there).
         """
-        def on_signal(signum, frame):
-            self.kill_all()
-            sys.exit(EXIT_KILLED)
-
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            signal.signal(sig, on_signal)
+            signal.signal(sig, self._on_signal)
 
         def watch():
             while True:
