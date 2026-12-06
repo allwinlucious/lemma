@@ -172,3 +172,24 @@ def test_malformed_shapes_report_problems_without_raising(make_manifest, i):
     m = make_manifest()
     MALFORMED[i](m)
     assert validate(m)
+
+
+@pytest.mark.parametrize("tid", ["../../..", "a/b", "T1--x", "a..b", "_run", "-x", ".x", "a b"])
+def test_unsafe_task_id_rejected(make_manifest, tid):
+    t = task(tid)
+    lineup = copy.deepcopy(make_manifest()["lineup"])
+    lineup[tid] = lineup.pop("T1")
+    problems = validate(make_manifest(tasks=[t], lineup=lineup))
+    assert has(problems, "task id", tid)
+
+
+@pytest.mark.parametrize("rid", ["../x", "a/b", "run--T1", "a..b", "_x", "a b"])
+def test_unsafe_run_id_rejected(make_manifest, rid):
+    assert has(validate(make_manifest(run_id=rid)), "run_id")
+
+
+def test_safe_ids_accepted(make_manifest):
+    t = task("T1.a_b-2")
+    lineup = copy.deepcopy(make_manifest()["lineup"])
+    lineup["T1.a_b-2"] = lineup.pop("T1")
+    assert validate(make_manifest(run_id="20261206-demo.1", tasks=[t], lineup=lineup)) == []

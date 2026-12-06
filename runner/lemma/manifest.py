@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 PERSONAS = ("requirements_logic", "regression", "robustness_blind", "security",
@@ -10,8 +11,17 @@ PERSONAS = ("requirements_logic", "regression", "robustness_blind", "security",
 SLOT_KEYS = ("cli", "model", "effort", "family")
 
 
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
 class ManifestError(Exception):
     pass
+
+
+def safe_id(value) -> bool:
+    """run/task ids become paths and branch names: no traversal, no '--' (task-branch separator)."""
+    return (isinstance(value, str) and bool(_ID_RE.match(value))
+            and "--" not in value and ".." not in value)
 
 
 def _slot_list(label, slots, problems):
@@ -119,6 +129,9 @@ def validate(data):
     for key in ("run_id", "repo", "base_branch"):
         if not data.get(key):
             problems.append("%s is required" % key)
+    if data.get("run_id") and not safe_id(data["run_id"]):
+        problems.append("run_id %r must match [A-Za-z0-9][A-Za-z0-9_.-]* without '--' or '..'"
+                        % (data["run_id"],))
 
     checks = data.get("checks")
     if not checks:
@@ -148,6 +161,9 @@ def validate(data):
         tid = t.get("id")
         if not isinstance(tid, str) or not tid:
             problems.append("every task needs a string id")
+        elif not safe_id(tid):
+            problems.append("task id %s must match [A-Za-z0-9][A-Za-z0-9_.-]* without '--' or '..'"
+                            % tid)
         elif tid in ids:
             problems.append("duplicate task id %s" % tid)
         else:

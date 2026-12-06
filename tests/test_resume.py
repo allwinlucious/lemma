@@ -118,8 +118,10 @@ def test_clean_keeps_failed_by_default(make_manifest, repo, fake_path, monkeypat
     assert s.sched.run() == "partial"
     # a merged task's leftover worktree (e.g. crash before its cleanup)
     gitops.add_worktree(repo, task_wt(s.m, "T2"), task_branch(s.m, "T2"), s.run_branch)
-    removed = clean(repo, s.m["run_id"], everything=False)
-    assert task_wt(s.m, "T2") in removed
+    link = repo.parent / "link-to-repo"
+    link.symlink_to(repo)
+    removed = clean(link, s.m["run_id"], everything=False)
+    assert removed == [task_wt(s.m, "T2").resolve()]
     assert not task_wt(s.m, "T2").exists()
     assert not s.branch_exists(task_branch(s.m, "T2"))
     assert task_wt(s.m, "T1").exists()  # failed: kept for inspection
@@ -140,8 +142,14 @@ def test_clean_everything_removes_all_lemma_worktrees_only(make_manifest, repo, 
     other_run = repo / ".lemma" / "worktrees" / "other-run" / "T9"
     gitops.add_worktree(repo, other_run, "lemma/other-run--T9", "main")
 
-    removed = clean(repo, s.m["run_id"], everything=True)
-    assert task_wt(s.m, "T1") in removed
+    not_a_task = "%s--other" % s.run_branch  # not a task of this run: kept
+    git(repo, "branch", not_a_task)
+    link = repo.parent / "link-to-repo"
+    link.symlink_to(repo)
+    removed = clean(link, s.m["run_id"], everything=True)
+    assert task_wt(s.m, "T1").resolve() in removed
+    assert all(p == p.resolve() for p in removed)
+    assert s.branch_exists(not_a_task)
     assert not task_wt(s.m, "T1").exists()
     assert not s.run_wt.exists()
     assert not s.branch_exists(task_branch(s.m, "T1"))
@@ -150,3 +158,50 @@ def test_clean_everything_removes_all_lemma_worktrees_only(make_manifest, repo, 
     assert other_run.exists() and s.branch_exists("lemma/other-run--T9")
     assert (repo / "a.txt").read_text() == "user edit\n"
     assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+
+
+def test_reconcile_refuses_paths_outside_the_run_worktree_dir(make_manifest, repo, fake_path,
+                                                             monkeypatch):
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, [], ids=["../../.."])
+    old = gitops.head(repo, "main")
+    (repo / "b.txt").write_text("two\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "user commit")
+    (repo / "a.txt").write_text("user edit\n")
+    (repo / "user-untracked.txt").write_text("mine\n")
+    (repo / ".lemma" / "worktrees" / s.m["run_id"]).mkdir(parents=True)  # as in a real run
+    assert task_wt(s.m, "../../..").is_dir()
+    assert task_wt(s.m, "../../..").resolve() == repo.resolve()
+    s.store.set_task("../../..", state="building", base_sha=old)
+    reconcile(s.m, s.store)
+    assert gitops.head(repo, "HEAD") != old
+    assert (repo / "a.txt").read_text() == "user edit\n"
+    assert (repo / "user-untracked.txt").exists()
+
+
+def test_reconcile_cleans_run_worktree_after_crashed_gate(make_manifest, repo, fake_path,
+                                                          monkeypatch):
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, [])
+    s.sched._ensure_run_branch()
+    head = gitops.head(s.run_wt, "HEAD")
+    (s.run_wt / "tests").mkdir()
+    (s.run_wt / "tests" / "half.sh").write_text("partial\n")
+    (s.run_wt / "a.txt").write_text("partial\n")
+    st = s.state()
+    st["final"]["state"] = "running"
+    s.store.save(st)
+    reconcile(s.m, s.store)
+    assert git(s.run_wt, "status", "--porcelain") == ""
+    assert not (s.run_wt / "tests").exists()
+    assert gitops.head(s.run_wt, "HEAD") == head
+
+
+def test_reconcile_removes_leftovers_of_merged_tasks(make_manifest, repo, fake_path, monkeypatch):
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1"))
+    s.sched._ensure_run_branch()
+    assert s.sched.pipe.execute("T1") == "merged"
+    gitops.add_worktree(repo, task_wt(s.m, "T1"), task_branch(s.m, "T1"), s.run_branch)
+    reconcile(s.m, s.store)
+    assert not task_wt(s.m, "T1").exists()
+    assert not s.branch_exists(task_branch(s.m, "T1"))
+    assert s.state()["tasks"]["T1"]["state"] == "merged"
