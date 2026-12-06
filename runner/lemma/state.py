@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -92,17 +93,35 @@ class StateStore:
         st["events"].append({"ts": _now(), "task": task_id, "message": message})
         self.save(st)
 
+    def _read_lock_pid(self):
+        try:
+            return int(self.lock_path.read_text().strip())
+        except (OSError, ValueError):
+            return None
+
     def acquire_lock(self) -> None:
         self.run_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            pid = int(self.lock_path.read_text().strip())
-        except (OSError, ValueError):
-            pid = None
-        if pid is not None and pid != os.getpid() and _alive(pid):
-            raise LockHeld("run is locked by live pid %d" % pid)
-        if pid == os.getpid():
-            raise LockHeld("run is already locked by this process")
-        self.lock_path.write_text(str(os.getpid()))
+        for attempt in (0, 1):
+            try:
+                fd = os.open(str(self.lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            except FileExistsError:
+                pid = self._read_lock_pid()
+                if pid is None:
+                    # may be a creator mid-write: re-read once before calling it stale
+                    time.sleep(0.05)
+                    pid = self._read_lock_pid()
+                if pid is not None and (pid == os.getpid() or _alive(pid)):
+                    raise LockHeld("run is locked by pid %d" % pid)
+                if attempt == 1:
+                    raise LockHeld("could not take over stale lock")
+                try:
+                    os.unlink(str(self.lock_path))
+                except FileNotFoundError:
+                    pass
+                continue
+            with os.fdopen(fd, "w") as f:
+                f.write(str(os.getpid()))
+            return
 
     def release_lock(self) -> None:
         try:

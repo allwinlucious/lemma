@@ -78,3 +78,34 @@ def test_stale_lock_is_taken_over(tmp_path):
     assert (tmp_path / "lock").read_text().strip() == str(os.getpid())
     s.release_lock()
     assert not (tmp_path / "lock").exists()
+
+
+def test_release_lock_leaves_foreign_pid_alone(tmp_path):
+    (tmp_path / "lock").write_text(str(os.getpid() + 1))
+    StateStore(tmp_path).release_lock()
+    assert (tmp_path / "lock").read_text() == str(os.getpid() + 1)
+
+
+def test_corrupt_lock_is_taken_over(tmp_path):
+    (tmp_path / "lock").write_text("not-a-pid")
+    s = StateStore(tmp_path)
+    s.acquire_lock()
+    assert (tmp_path / "lock").read_text().strip() == str(os.getpid())
+
+
+def test_second_store_instance_is_blocked(tmp_path):
+    StateStore(tmp_path).acquire_lock()
+    with pytest.raises(LockHeld):
+        StateStore(tmp_path).acquire_lock()
+
+
+def test_acquire_uses_exclusive_create(tmp_path, monkeypatch):
+    flags = []
+    real = os.open
+
+    def spy(path, fl, *a, **k):
+        flags.append(fl)
+        return real(path, fl, *a, **k)
+    monkeypatch.setattr(os, "open", spy)
+    StateStore(tmp_path).acquire_lock()
+    assert any(f & os.O_EXCL for f in flags)
