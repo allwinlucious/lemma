@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import re
+import shutil
+import tempfile
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+from lemma.proc import Result, Supervisor
+
+ROLE_READ_ONLY = {"reviewer", "blind_reviewer", "lead"}
+ROLE_EDIT = {"test_writer", "builder", "fixer"}
+
+
+class RunStatus(str, Enum):
+    OK = "ok"
+    AUTH_ERROR = "auth_error"
+    RATE_LIMITED = "rate_limited"
+    TIMEOUT = "timeout"
+    ERROR = "error"
+
+
+@dataclass
+class RunResult:
+    status: RunStatus
+    output: str
+    raw: Result
+
+
+_RATE = re.compile(r"rate.?limit|429|quota", re.I)
+_AUTH = re.compile(r"not logged in|log ?in|unauthori[sz]ed|401", re.I)
+
+
+def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
+    if result.timed_out:
+        return RunStatus.TIMEOUT
+    text = output if output is not None else result.stdout
+    if result.exit_code == 0 and text.strip():
+        return RunStatus.OK
+    blob = "%s\n%s" % (result.stderr, result.stdout)
+    if _RATE.search(blob):
+        return RunStatus.RATE_LIMITED
+    if _AUTH.search(blob):
+        return RunStatus.AUTH_ERROR
+    return RunStatus.ERROR
+
+
+class Adapter:
+    cli = ""
+
+    def argv(self, role: str, slot: dict, cwd: Path, prompt: str, out_file: Path,
+             timeout_s: int) -> Tuple[List[str], Optional[str]]:
+        raise NotImplementedError
+
+    def read_output(self, raw: Result, out_file: Path) -> str:
+        return raw.stdout
+
+    def run(self, sup: Supervisor, role: str, slot: dict, cwd: Path, prompt: str,
+            timeout_s: int) -> RunResult:
+        tmp = Path(tempfile.mkdtemp(prefix="lemma-out-"))
+        out_file = tmp / "out.txt"
+        argv, stdin = self.argv(role, slot, cwd, prompt, out_file, timeout_s)
+        try:
+            raw = sup.run(argv, cwd, timeout_s, stdin=stdin)
+            output = self.read_output(raw, out_file)
+        finally:
+            shutil.rmtree(str(tmp), ignore_errors=True)
+            self.cleanup(cwd)
+        return RunResult(classify_status(raw, output), output, raw)
+
+    def cleanup(self, cwd: Path) -> None:
+        pass
+
+    def detect(self, sup: Supervisor) -> bool:
+        try:
+            return sup.run([self.cli, "--version"], Path.cwd(), 30).exit_code == 0
+        except OSError:
+            return False
