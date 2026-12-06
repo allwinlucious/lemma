@@ -74,3 +74,22 @@ def fake_path(tmp_path):
         return {"PATH": "%s:%s" % (bindir, os.environ["PATH"]),
                 "LEMMA_FAKE_SCENARIO": str(scen), "LEMMA_FAKE_LOG": str(log)}
     return factory
+
+
+# --- git repo fixture (Task 7) ---
+
+@pytest.fixture
+def repo(tmp_path):
+    import subprocess
+    r = tmp_path / "my repo"
+    r.mkdir()
+
+    def g(*a):
+        subprocess.run(["git", "-C", str(r), *a], check=True, capture_output=True)
+    g("init", "-q", "-b", "main")
+    g("config", "user.name", "Test")
+    g("config", "user.email", "test@example.com")
+    (r / "a.txt").write_text("one\n")
+    g("add", "-A")
+    g("commit", "-q", "-m", "init")
+    return r
