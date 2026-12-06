@@ -1,0 +1,30 @@
+[
+  {
+    "cli": "agy",
+    "write": {
+      "tests/acc_T1.sh": "grep -q ok fT1.txt 2>/dev/null || { echo \"ACC-FAIL T1\"; exit 1; }\n"
+    },
+    "stdout": "tests"
+  },
+  {
+    "cli": "codex",
+    "write": {
+      "fT1.txt": "bad\n"
+    },
+    "stdout": "tried"
+  },
+  {
+    "cli": "codex",
+    "write": {
+      "fT1.txt": "bad\n"
+    },
+    "stdout": "tried"
+  },
+  {
+    "cli": "codex",
+    "write": {
+      "fT1.txt": "bad\n"
+    },
+    "stdout": "tried"
+  }
+]
