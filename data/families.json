@@ -1,0 +1,72 @@
+[
+  {
+    "pattern": "claude-opus-*",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
+    "pattern": "opus",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
+    "pattern": "claude-sonnet-*",
+    "family": "claude",
+    "tier": "mid"
+  },
+  {
+    "pattern": "sonnet",
+    "family": "claude",
+    "tier": "mid"
+  },
+  {
+    "pattern": "haiku",
+    "family": "claude",
+    "tier": "fast"
+  },
+  {
+    "pattern": "claude-haiku-*",
+    "family": "claude",
+    "tier": "fast"
+  },
+  {
+    "pattern": "gemini-*-neon-*",
+    "family": "gemini",
+    "tier": "strong"
+  },
+  {
+    "pattern": "gemini-*-carbon-*",
+    "family": "gemini",
+    "tier": "strong"
+  },
+  {
+    "pattern": "gemini-*-hydrogen-*",
+    "family": "gemini",
+    "tier": "mid"
+  },
+  {
+    "pattern": "gemini-*",
+    "family": "gemini",
+    "tier": "mid"
+  },
+  {
+    "pattern": "gpt-*-astra",
+    "family": "gpt",
+    "tier": "strong"
+  },
+  {
+    "pattern": "gpt-*-sol",
+    "family": "gpt",
+    "tier": "mid"
+  },
+  {
+    "pattern": "gpt-*-luna",
+    "family": "gpt",
+    "tier": "fast"
+  },
+  {
+    "pattern": "gpt-*",
+    "family": "gpt",
+    "tier": "mid"
+  }
+]
