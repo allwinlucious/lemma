@@ -1,0 +1,190 @@
+import json
+import subprocess
+
+from lemma import gitops
+from lemma.pipeline import paths
+from lemma.proc import Supervisor
+from lemma.scheduler import Scheduler
+from lemma.state import StateStore
+
+CLAUDE = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
+CODEX = {"cli": "codex", "model": "gpt-6.2-astra", "effort": "high", "family": "gpt"}
+AGY = {"cli": "agy", "model": "gemini-3", "effort": "high", "family": "gemini"}
+CHECK = 'for f in tests/*.sh; do [ -f "$f" ] || continue; sh "$f" || exit 1; done'
+
+
+def acc(tid):
+    return ('grep -q ok f%s.txt 2>/dev/null || { echo "ACC-FAIL %s"; exit 1; }\n' % (tid, tid))
+
+
+def ok_task(tid):
+    """Scenario steps for a task that gets merged."""
+    return [{"cli": "agy", "write": {"tests/acc_%s.sh" % tid: acc(tid)}, "stdout": "tests"},
+            {"cli": "codex", "write": {"f%s.txt" % tid: "ok\n"}, "stdout": "built"},
+            {"cli": "claude", "stdout": "fine\nVERDICT: APPROVE\n"}]
+
+
+def no_tests_task():
+    """Scenario steps for a task whose test-writer writes nothing: the task fails."""
+    return [{"cli": "agy", "stdout": "nothing"}]
+
+
+def final_tw(passing=True):
+    body = "exit 0\n" if passing else 'echo "INT-FAIL"; exit 1\n'
+    return {"cli": "codex", "write": {"tests/integration.sh": body}, "stdout": "integration"}
+
+
+class Sched:
+    def __init__(self, make_manifest, repo, fake_path, monkeypatch, scenario, deps=None,
+                 final_slots=None, **overrides):
+        deps = deps or {}
+        ids = overrides.pop("ids", ["T1"])
+        tasks, lineup = [], {}
+        for tid in ids:
+            tasks.append({"id": tid, "title": tid, "depends_on": deps.get(tid, []),
+                          "requirements": ["R1"], "risk": "routine", "brief": "make it ok",
+                          "test_spec": "spec", "panel": ["requirements_logic"]})
+            lineup[tid] = {"test_writer": [AGY], "builder": [CODEX],
+                           "reviewers": {"requirements_logic": [CLAUDE]}}
+        lineup["_final"] = {"test_writer": final_slots or [CODEX]}
+        self.m = make_manifest(repo=str(repo), checks=[{"name": "acc", "cmd": CHECK}],
+                               tasks=tasks, lineup=lineup, **overrides)
+        env = fake_path(scenario)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        self.log_path = env["LEMMA_FAKE_LOG"]
+        self.repo = repo
+        p = paths(self.m)
+        self.run_branch, self.run_wt = p["run_branch"], p["run_wt"]
+        self.run_dir = repo / ".lemma" / "runs" / self.m["run_id"]
+        self.store = StateStore(self.run_dir)
+        self.store.init(self.m, "hash")
+        self.sched = Scheduler(self.m, self.store, Supervisor(), self.run_dir, backoff_s=0)
+
+    def log(self, cli=None):
+        try:
+            with open(self.log_path) as f:
+                rows = [json.loads(l) for l in f if l.strip()]
+        except FileNotFoundError:
+            return []
+        return [r for r in rows if cli is None or r["cli"] == cli]
+
+    def state(self):
+        return self.store.load()
+
+    def branch_exists(self, b):
+        return gitops.git(self.repo, "branch", "--list", b) != ""
+
+    def show(self, ref, path):
+        return gitops.git(self.repo, "show", "%s:%s" % (ref, path), check=False)
+
+
+def git(repo, *a):
+    return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def test_dependent_of_failed_task_is_blocked_and_independent_runs(make_manifest, repo, fake_path,
+                                                                 monkeypatch):
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, no_tests_task() + ok_task("T3"),
+              ids=["T1", "T2", "T3"], deps={"T2": ["T1"]})
+    main_before = gitops.head(repo, "main")
+    assert s.sched.run() == "partial"
+    st = s.state()
+    assert st["tasks"]["T1"]["state"] == "failed"
+    assert st["tasks"]["T2"]["state"] == "blocked"
+    assert any("T1" in n for n in st["tasks"]["T2"]["notes"])
+    assert st["tasks"]["T3"]["state"] == "merged"
+    assert st["result"] == "partial"
+    assert s.show(s.run_branch, "fT3.txt") == "ok"
+    assert gitops.head(repo, "main") == main_before  # no gate, no final merge
+    assert len(s.log("agy")) == 2  # T2 never started
+
+
+def test_final_gate_failure_prevents_final_merge(make_manifest, repo, fake_path, monkeypatch):
+    git(repo, "checkout", "-q", "-b", "other")
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [final_tw(False)])
+    main_before = gitops.head(repo, "main")
+    assert s.sched.run() == "failed"
+    st = s.state()
+    assert st["final"]["state"] == "failed"
+    assert st["result"] == "failed"
+    assert "INT-FAIL" in (s.run_dir / "final-gate.txt").read_text()
+    assert gitops.head(repo, "main") == main_before
+    assert s.branch_exists(s.run_branch)
+    assert "tests/integration.sh" in gitops.git(repo, "ls-tree", "-r", "--name-only",
+                                                s.run_branch)
+    assert gitops.git(repo, "log", "-1", "--format=%s", s.run_branch) == \
+        "lemma(final): integration tests"
+
+
+def test_final_merge_when_base_not_checked_out(make_manifest, repo, fake_path, monkeypatch):
+    git(repo, "checkout", "-q", "-b", "other")
+    # the lead is claude: the claude slot is skipped for the integration test-writer
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [final_tw()],
+              final_slots=[CLAUDE, CODEX])
+    assert s.sched.run() == "complete"
+    st = s.state()
+    assert st["final"]["state"] == "passed"
+    assert st["final"]["merge"] == "merged"
+    assert st["result"] == "complete"
+    assert st["intent"] is None
+    assert s.show("main", "fT1.txt") == "ok"
+    assert s.show("main", "tests/integration.sh") == "exit 0"
+    assert len(s.log("claude")) == 1  # the review only
+    assert not s.run_wt.exists()
+    assert not s.branch_exists(s.run_branch)
+    assert not (repo / ".lemma" / "worktrees" / s.m["run_id"] / "_base").exists()
+    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "other"
+
+
+def test_final_merge_left_when_base_checked_out(make_manifest, repo, fake_path, monkeypatch):
+    (repo / "a.txt").write_text("uncommitted\n")
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [final_tw()])
+    main_before = gitops.head(repo, "main")
+    assert s.sched.run() == "complete"
+    st = s.state()
+    assert st["final"]["merge"] == "left"
+    assert st["final"]["merge_command"] == "git merge --no-ff %s" % s.run_branch
+    assert gitops.head(repo, "main") == main_before
+    assert (repo / "a.txt").read_text() == "uncommitted\n"
+    assert git(repo, "status", "--porcelain") == "M a.txt"
+    assert s.branch_exists(s.run_branch)
+    assert s.show(s.run_branch, "fT1.txt") == "ok"
+
+
+def test_manual_merge_mode_leaves_run_branch(make_manifest, repo, fake_path, monkeypatch):
+    git(repo, "checkout", "-q", "-b", "other")
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [final_tw()],
+              merge="manual")
+    main_before = gitops.head(repo, "main")
+    assert s.sched.run() == "complete"
+    assert s.state()["final"]["merge"] == "left"
+    assert gitops.head(repo, "main") == main_before
+    assert s.branch_exists(s.run_branch)
+    assert s.run_wt.exists()
+
+
+def test_run_twice_on_completed_run_does_nothing_new(make_manifest, repo, fake_path, monkeypatch):
+    git(repo, "checkout", "-q", "-b", "other")
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [final_tw()])
+    assert s.sched.run() == "complete"
+    main_after, calls, events = gitops.head(repo, "main"), len(s.log()), len(s.state()["events"])
+    assert s.sched.run() == "complete"
+    assert gitops.head(repo, "main") == main_after
+    assert len(s.log()) == calls
+    assert len(s.state()["events"]) == events
+    assert not s.branch_exists(s.run_branch)
+    assert not s.run_wt.exists()
+
+
+def test_rerun_after_partial_skips_terminal_tasks(make_manifest, repo, fake_path, monkeypatch):
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, no_tests_task() + ok_task("T3"),
+              ids=["T1", "T2", "T3"], deps={"T2": ["T1"]})
+    assert s.sched.run() == "partial"
+    calls, run_head = len(s.log()), gitops.head(repo, s.run_branch)
+    notes = s.state()["tasks"]["T2"]["notes"]
+    assert s.sched.run() == "partial"  # reuses the run worktree, re-runs nothing
+    assert len(s.log()) == calls
+    assert gitops.head(repo, s.run_branch) == run_head
+    assert s.state()["tasks"]["T2"]["notes"] == notes

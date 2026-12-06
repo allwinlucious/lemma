@@ -17,6 +17,7 @@ from .verdict import panel_decision, parse_verdict
 SUBMISSION = ".%s-submission.md" % NAME
 EXCLUDE = [SUBMISSION, ".%s-prompt.md" % NAME]
 BLIND = "robustness_blind"
+FINAL = "_final"  # lineup key and call_slot task_id of the final integration gate
 _RETRY_SAME = (RunStatus.RATE_LIMITED, RunStatus.TIMEOUT)  # retried after backoff_s
 
 
@@ -94,9 +95,11 @@ class TaskPipeline:
                                    % (key, slot["cli"], slot["model"], e))
                     break
                 if res.status == RunStatus.OK:
-                    used = dict(self.store.load()["tasks"][task_id].get("slots") or {})
-                    used[key] = slot
-                    self.store.set_task(task_id, slots=used)
+                    st = self.store.load()
+                    # FINAL is not a task: its slots live under state["final"]
+                    entry = st["final"] if task_id == FINAL else st["tasks"][task_id]
+                    entry["slots"] = dict(entry.get("slots") or {}, **{key: slot})
+                    self.store.save(st)
                     return res, slot
                 if res.status == RunStatus.AUTH_ERROR or attempt == 1:
                     break
