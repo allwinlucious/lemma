@@ -1,6 +1,7 @@
 services:
   test:
     build: .
+    init: true
     volumes:
       - .:/src
     environment:
