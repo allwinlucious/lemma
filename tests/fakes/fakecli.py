@@ -13,12 +13,13 @@ def main():
     scen = os.environ["LEMMA_FAKE_SCENARIO"]
     with open(scen) as f:
         steps = json.load(f)
-    stdin_len = 0
+    stdin = b""
     if cli in ("claude", "codex"):
-        stdin_len = len(sys.stdin.buffer.read())
+        stdin = sys.stdin.buffer.read()
     with open(os.environ["LEMMA_FAKE_LOG"], "a") as f:
-        f.write(json.dumps({"cli": cli, "argv": [cli] + args,
-                            "stdin_len": stdin_len, "cwd": os.getcwd()}) + "\n")
+        f.write(json.dumps({"cli": cli, "argv": [cli] + args, "stdin_len": len(stdin),
+                            "stdin": stdin.decode("utf-8", "replace"),
+                            "cwd": os.getcwd()}) + "\n")
     idx_path = scen + ".idx"
     idx = {}
     if os.path.exists(idx_path):
@@ -38,10 +39,13 @@ def main():
             f.write(str(os.getpid()))
     if step.get("sleep"):
         time.sleep(step["sleep"])
-    for rel, content in (step.get("write") or {}).items():
-        os.makedirs(os.path.dirname(os.path.abspath(rel)), exist_ok=True)
-        with open(rel, "w") as f:
-            f.write(content)
+    def write(files):
+        for rel, content in (files or {}).items():
+            os.makedirs(os.path.dirname(os.path.abspath(rel)), exist_ok=True)
+            with open(rel, "w") as f:
+                f.write(content)
+
+    write(step.get("write"))
     for rel in step.get("delete") or []:
         if os.path.exists(rel):
             os.remove(rel)
@@ -49,6 +53,7 @@ def main():
         subprocess.run(["git", "add", "-A"], check=True)
         subprocess.run(["git", "-c", "user.name=fake", "-c", "user.email=f@x",
                         "commit", "-q", "-m", "fake commit", "--allow-empty"], check=True)
+    write(step.get("write_after"))  # files left untracked after a self-commit
     out = step.get("stdout", "")
     if cli == "codex" and "-o" in args:
         with open(args[args.index("-o") + 1], "w") as f:

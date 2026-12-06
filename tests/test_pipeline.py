@@ -1,0 +1,254 @@
+import json
+import os
+
+from lemma import gitops
+from lemma.pipeline import TaskPipeline, paths, task_branch, task_wt
+from lemma.proc import Supervisor
+from lemma.state import StateStore
+
+ACC = 'grep -q ok feature.txt 2>/dev/null || { echo "ACC-FAIL: feature.txt lacks ok"; exit 1; }\n'
+CLAUDE = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
+CODEX = {"cli": "codex", "model": "gpt-6.2-astra", "effort": "high", "family": "gpt"}
+
+
+def tw():
+    return {"cli": "agy", "write": {"tests/acc.sh": ACC}, "stdout": "wrote tests"}
+
+
+def build(content="ok\n", cli="codex", **extra):
+    step = {"cli": cli, "write": {"feature.txt": content, ".lemma-submission.md": "built it\n"},
+            "stdout": "done"}
+    step.update(extra)
+    return step
+
+
+def review(verdict, text="looks fine"):
+    return {"cli": "claude", "stdout": "%s\nVERDICT: %s\n" % (text, verdict)}
+
+
+class Run:
+    def __init__(self, make_manifest, repo, fake_path, monkeypatch, scenario,
+                 panel=("requirements_logic",), lineup=None):
+        task = {"id": "T1", "title": "first", "depends_on": [], "requirements": ["R1"],
+                "risk": "routine", "brief": "make feature.txt say ok", "test_spec": "spec",
+                "panel": list(panel)}
+        lu = {"test_writer": [{"cli": "agy", "model": "gemini-3", "effort": "high",
+                               "family": "gemini"}],
+              "builder": [CODEX],
+              "reviewers": {p: [CLAUDE] for p in panel}}
+        lu.update(lineup or {})
+        self.m = make_manifest(repo=str(repo), checks=[{"name": "acc", "cmd": "sh tests/acc.sh"}],
+                               tasks=[task], lineup={"T1": lu, "_final": {"test_writer": [CODEX]}})
+        env = fake_path(scenario)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        self.log_path = env["LEMMA_FAKE_LOG"]
+        self.repo = repo
+        p = paths(self.m)
+        gitops.add_worktree(repo, p["run_wt"], p["run_branch"], "main")
+        self.run_branch = p["run_branch"]
+        self.run_dir = repo / ".lemma" / "runs" / self.m["run_id"]
+        self.store = StateStore(self.run_dir)
+        self.store.init(self.m, "hash")
+        self.pipe = TaskPipeline(self.m, self.store, Supervisor(), self.run_dir, backoff_s=0)
+
+    def execute(self):
+        return self.pipe.execute("T1")
+
+    def log(self, cli=None):
+        with open(self.log_path) as f:
+            rows = [json.loads(l) for l in f if l.strip()]
+        return [r for r in rows if cli is None or r["cli"] == cli]
+
+    def task(self):
+        return self.store.load()["tasks"]["T1"]
+
+    def show(self, path, ref=None):
+        return gitops.git(self.repo, "show", "%s:%s" % (ref or self.run_branch, path), check=False)
+
+    def run_files(self):
+        return gitops.git(self.repo, "ls-tree", "-r", "--name-only", self.run_branch).splitlines()
+
+
+def test_happy_path_merges_into_run_branch(make_manifest, repo, fake_path, monkeypatch):
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build(), review("APPROVE")])
+    assert r.execute() == "merged"
+    assert r.show("feature.txt") == "ok"
+    assert "tests/acc.sh" in r.run_files()
+    assert not task_wt(r.m, "T1").exists()
+    assert gitops.git(repo, "branch", "--list", task_branch(r.m, "T1")) == ""
+    t = r.task()
+    assert t["state"] == "merged" and t["rounds"] == 0
+    assert t["head_sha"] == gitops.head(repo, r.run_branch)
+    assert t["slots"]["builder"]["cli"] == "codex"
+    assert t["slots"]["test_writer"]["cli"] == "agy"
+    assert r.store.intent() is None
+
+
+def test_changes_then_fix_then_approve(make_manifest, repo, fake_path, monkeypatch):
+    fix = {"cli": "codex", "write": {"docs.txt": "documented\n"}, "stdout": "fixed"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build(), review("CHANGES", "please add docs"), fix, review("APPROVE")])
+    assert r.execute() == "merged"
+    assert r.task()["rounds"] == 1
+    assert "please add docs" in r.log("codex")[1]["stdin"]
+    assert r.show("docs.txt") == "documented"
+
+
+def test_budget_exhausted_fails_and_keeps_branch(make_manifest, repo, fake_path, monkeypatch):
+    fix = {"cli": "codex", "write": {"x.txt": "x\n"}, "stdout": "fixed"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build(), review("CHANGES"), fix, review("CHANGES"), fix, review("CHANGES")])
+    assert r.execute() == "failed"
+    t = r.task()
+    assert t["state"] == "failed" and t["rounds"] == 2
+    assert task_wt(r.m, "T1").exists()
+    assert gitops.git(repo, "branch", "--list", task_branch(r.m, "T1")) != ""
+    assert len(r.log("claude")) == 3
+    assert "feature.txt" not in r.run_files()
+
+
+def test_red_checks_send_verbatim_output_to_fixer(make_manifest, repo, fake_path, monkeypatch):
+    fix = {"cli": "codex", "write": {"feature.txt": "ok\n"}, "stdout": "fixed"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build("bad\n"), fix, review("APPROVE")])
+    assert r.execute() == "merged"
+    stdin = r.log("codex")[1]["stdin"]
+    assert "$ sh tests/acc.sh\nACC-FAIL: feature.txt lacks ok\n" in stdin
+    assert r.task()["rounds"] == 1
+    assert len(r.log("claude")) == 1  # review only ran once checks were green
+
+
+def test_malformed_verdict_retried_once_then_counts_as_round(make_manifest, repo, fake_path,
+                                                             monkeypatch):
+    junk = {"cli": "claude", "stdout": "I think it is fine"}
+    fix = {"cli": "codex", "write": {"x.txt": "x\n"}, "stdout": "fixed"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build(), junk, junk, fix, review("APPROVE")])
+    assert r.execute() == "merged"
+    assert len(r.log("claude")) == 3
+    assert r.task()["rounds"] == 1
+
+
+def test_reviewer_never_same_family_as_builder(make_manifest, repo, fake_path, monkeypatch):
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build(), review("APPROVE")],
+            lineup={"reviewers": {"requirements_logic": [CODEX, CLAUDE]}})
+    assert r.execute() == "merged"
+    assert len(r.log("codex")) == 1  # the builder only; the gpt reviewer slot was skipped
+    assert len(r.log("claude")) == 1
+    assert r.task()["slots"]["reviewer:requirements_logic"]["family"] == "claude"
+
+
+def test_rate_limited_falls_back_to_next_slot(make_manifest, repo, fake_path, monkeypatch):
+    a = dict(CODEX, model="gpt-a")
+    b = dict(CODEX, model="gpt-b")
+    limited = {"cli": "codex", "exit": 1, "stderr": "429 rate limit exceeded"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), limited, limited, build(), review("APPROVE")], lineup={"builder": [a, b]})
+    assert r.execute() == "merged"
+    models = [row["argv"][row["argv"].index("-m") + 1] for row in r.log("codex")]
+    assert models == ["gpt-a", "gpt-a", "gpt-b"]
+    assert r.task()["slots"]["builder"]["model"] == "gpt-b"
+    assert r.task()["rounds"] == 0
+
+
+def test_acceptance_test_modification_is_red_flagged(make_manifest, repo, fake_path, monkeypatch):
+    cheat = build(write={"feature.txt": "ok\n", "tests/acc.sh": "exit 0\n",
+                         ".lemma-submission.md": "done\n"})
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), cheat, review("APPROVE")])
+    assert r.execute() == "merged"
+    prompt = r.log("claude")[0]["stdin"]
+    flags = prompt.split("## RED FLAGS", 1)[1].split("\n## ", 1)[0]
+    assert "- tests/acc.sh" in flags
+
+
+def test_no_red_flags_when_tests_untouched(make_manifest, repo, fake_path, monkeypatch):
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build(), review("APPROVE")])
+    assert r.execute() == "merged"
+    assert "- tests/acc.sh" not in r.log("claude")[0]["stdin"]
+
+
+def test_blind_reviewer_sees_only_diff(make_manifest, repo, fake_path, monkeypatch):
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build(), review("APPROVE")],
+            panel=("robustness_blind",))
+    assert r.execute() == "merged"
+    row = r.log("claude")[0]
+    assert os.listdir(row["cwd"]) == ["diff.patch"]
+    with open(os.path.join(row["cwd"], "diff.patch")) as f:
+        assert "feature.txt" in f.read()
+    assert "built it" not in row["stdin"]  # no submission, no brief: only the diff
+    assert "make feature.txt say ok" not in row["stdin"]
+
+
+def test_builder_self_commit_and_untracked_files_are_captured(make_manifest, repo, fake_path,
+                                                              monkeypatch):
+    step = build(commit=True, write_after={"extra.txt": "extra\n"})
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), step, review("APPROVE")])
+    assert r.execute() == "merged"
+    files = r.run_files()
+    assert "feature.txt" in files and "extra.txt" in files
+    assert ".lemma-submission.md" not in files
+    assert (r.run_dir / "tasks" / "T1" / "submission-0.md").read_text() == "built it\n"
+
+
+def test_submission_never_committed(make_manifest, repo, fake_path, monkeypatch):
+    fix = {"cli": "codex", "commit": True,
+           "write": {"x.txt": "x\n", ".lemma-submission.md": "fixed it\n"}, "stdout": "fixed"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build(), review("CHANGES"), fix, review("APPROVE")])
+    assert r.execute() == "merged"
+    names = gitops.git(repo, "log", "--all", "--name-only", "--format=").splitlines()
+    assert ".lemma-submission.md" not in names and ".lemma-prompt.md" not in names
+    tdir = r.run_dir / "tasks" / "T1"
+    assert (tdir / "submission-0.md").read_text() == "built it\n"
+    assert (tdir / "submission-1.md").read_text() == "fixed it\n"
+    assert "fixed it" in r.log("claude")[1]["stdin"]
+
+
+def test_run_branch_moved_rebases_without_consuming_round(make_manifest, repo, fake_path,
+                                                         monkeypatch):
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build(), review("APPROVE"), review("APPROVE")])
+    run_wt = paths(r.m)["run_wt"]
+    real_review = r.pipe._review
+
+    def review_then_move_run_branch(*a, **kw):
+        out = real_review(*a, **kw)
+        if len(r.log("claude")) == 1:  # another task merged meanwhile
+            (run_wt / "other.txt").write_text("other\n")
+            gitops.commit_all(run_wt, "other task", [])
+        return out
+
+    r.pipe._review = review_then_move_run_branch
+    assert r.execute() == "merged"
+    assert r.task()["rounds"] == 0
+    assert len(r.log("claude")) == 2  # re-reviewed on the rebased revision
+    assert r.show("other.txt") == "other" and r.show("feature.txt") == "ok"
+
+
+def test_slots_exhausted_fails_with_note(make_manifest, repo, fake_path, monkeypatch):
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build()],
+            lineup={"reviewers": {"requirements_logic": [CODEX]}})
+    assert r.execute() == "failed"
+    assert "no independent model available for reviewer:requirements_logic" in r.task()["notes"]
+
+
+def test_paths_and_branch_names(make_manifest):
+    m = make_manifest(repo="/r")
+    p = paths(m)
+    assert p["run_branch"] == "lemma/20261206-demo"
+    assert str(p["run_wt"]) == "/r/.lemma/worktrees/20261206-demo/_run"
+    assert str(task_wt(m, "T1")) == "/r/.lemma/worktrees/20261206-demo/T1"
+    assert task_branch(m, "T1").startswith("lemma/20261206-demo")
+
+
+def test_render_ponytail_and_verdict_line():
+    from lemma.prompts import render
+    b = render("builder", task_brief="B", requirements="R", acceptance_files="A",
+               submission_path=".lemma-submission.md", ponytail=True)
+    assert "Keep it small" in b and "$" not in b
+    assert "Keep it small" not in render("builder", ponytail=False)
+    assert "Keep it small" not in render("test_writer", ponytail=True)
+    for name in ("reviewer", "reviewer_blind"):
+        assert render(name).rstrip("\n").splitlines()[-1] == \
+            "End your answer with exactly one line: VERDICT: APPROVE or VERDICT: CHANGES"
