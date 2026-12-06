@@ -59,6 +59,8 @@ class Scheduler:
         if self.store.load()["final"].get("merge") == "merged":
             # done; finish cleanup in case a crash came between the merge and the cleanup
             gitops.remove_worktree(self.repo, self.run_wt, delete_branch=self.run_branch)
+            if self.store.intent() is not None:
+                self.store.clear_intent()
             return self._finish("complete")
         self._ensure_run_branch()
         for tid in task_order(self.m):
@@ -111,7 +113,13 @@ class Scheduler:
             return False
         if (self.run_wt / SUBMISSION).exists():
             (self.run_wt / SUBMISSION).unlink()
-        gitops.commit_all(self.run_wt, "%s(final): integration tests" % NAME, EXCLUDE)
+        committed = gitops.commit_all(self.run_wt, "%s(final): integration tests" % NAME,
+                                      EXCLUDE)
+        if committed is None and self.m.get("integration_test_spec"):
+            report.write_text("no integration tests written\n", encoding="utf-8")
+            self._set_final(state="failed")
+            self.store.log(FINAL, "final gate failed: no integration tests written")
+            return False
         green, output = self.pipe._checks(self.run_wt)
         report.write_text((output if not green else "all checks passed") + "\n", encoding="utf-8")
         self._set_final(state="passed" if green else "failed")
@@ -126,21 +134,23 @@ class Scheduler:
         base = self.m["base_branch"]
         command = "git merge --no-ff %s" % self.run_branch
         if self.m.get("merge") == "manual":
-            return self._leave(command, "merge mode is manual")
+            return self._leave(command, "manual")
         gitops.remove_worktree(self.repo, self.base_wt)  # our own leftover holds base otherwise
         if base in gitops.checked_out_branches(self.repo):
-            return self._leave(command, "%s is checked out" % base)
+            return self._leave(command, "base checked out")
         self.store.record_intent("merge_final", base=base,
                                  expected=gitops.head(self.repo, base))
         self.base_wt.parent.mkdir(parents=True, exist_ok=True)
-        gitops.git(self.repo, "worktree", "add", "-q", str(self.base_wt), base)
         try:
+            gitops.git(self.repo, "worktree", "add", "-q", str(self.base_wt), base)
             gitops.merge_into(self.base_wt, self.run_branch,
                               "%s: merge %s" % (NAME, self.run_branch))
-        except gitops.MergeConflict as e:
+        except (gitops.GitError, gitops.MergeConflict) as e:
             gitops.remove_worktree(self.repo, self.base_wt)
             self.store.clear_intent()
-            return self._leave(command, str(e))
+            reason = ("merge conflict" if isinstance(e, gitops.MergeConflict)
+                      else "worktree add failed")
+            return self._leave(command, reason, str(e))
         gitops.remove_worktree(self.repo, self.base_wt)
         self._set_final(merge="merged")
         self.store.clear_intent()
@@ -148,7 +158,8 @@ class Scheduler:
         self.store.log(FINAL, "merged %s into %s" % (self.run_branch, base))
         return "merged"
 
-    def _leave(self, command: str, why: str) -> str:
-        self._set_final(merge="left", merge_command=command)
-        self.store.log(FINAL, "run branch left for you (%s): %s" % (why, command))
+    def _leave(self, command: str, reason: str, detail: str = "") -> str:
+        self._set_final(merge="left", merge_command=command, merge_reason=reason)
+        self.store.log(FINAL, "run branch left for you (%s%s): %s"
+                       % (reason, ": " + detail if detail else "", command))
         return "left"

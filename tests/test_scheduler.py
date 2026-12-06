@@ -188,3 +188,83 @@ def test_rerun_after_partial_skips_terminal_tasks(make_manifest, repo, fake_path
     assert len(s.log()) == calls
     assert gitops.head(repo, s.run_branch) == run_head
     assert s.state()["tasks"]["T2"]["notes"] == notes
+
+
+def test_final_gate_fails_when_no_integration_tests_written(make_manifest, repo, fake_path,
+                                                            monkeypatch):
+    git(repo, "checkout", "-q", "-b", "other")
+    s = Sched(make_manifest, repo, fake_path, monkeypatch,
+              ok_task("T1") + [{"cli": "codex", "stdout": "nothing to add"}])
+    main_before = gitops.head(repo, "main")
+    assert s.sched.run() == "failed"
+    assert s.state()["final"]["state"] == "failed"
+    assert "no integration tests written" in (s.run_dir / "final-gate.txt").read_text()
+    assert gitops.head(repo, "main") == main_before
+    assert s.branch_exists(s.run_branch)
+
+
+def test_rerun_after_merge_clears_stale_intent(make_manifest, repo, fake_path, monkeypatch):
+    git(repo, "checkout", "-q", "-b", "other")
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [final_tw()])
+    assert s.sched.run() == "complete"
+    s.store.record_intent("merge_final", base="main")  # crash before clear_intent
+    assert s.sched.run() == "complete"
+    assert s.store.intent() is None
+
+
+def test_merge_reason_recorded_when_left(make_manifest, repo, fake_path, monkeypatch):
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [final_tw()])
+    assert s.sched.run() == "complete"
+    assert s.state()["final"]["merge_reason"] == "base checked out"
+
+
+def test_manual_merge_reason(make_manifest, repo, fake_path, monkeypatch):
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [final_tw()],
+              merge="manual")
+    assert s.sched.run() == "complete"
+    assert s.state()["final"]["merge_reason"] == "manual"
+
+
+def test_final_merge_conflict_leaves_run_branch(make_manifest, repo, fake_path, monkeypatch):
+    git(repo, "checkout", "-q", "-b", "other")
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [final_tw()])
+    gate = s.sched.final_gate
+
+    def gate_then_move_main():
+        ok = gate()
+        tmp = repo.parent / "mainwt"
+        git(repo, "worktree", "add", "-q", str(tmp), "main")
+        (tmp / "fT1.txt").write_text("conflict\n")
+        git(tmp, "add", "-A")
+        git(tmp, "commit", "-q", "-m", "user change")
+        git(repo, "worktree", "remove", str(tmp))
+        return ok
+    s.sched.final_gate = gate_then_move_main
+    assert s.sched.run() == "complete"
+    st = s.state()
+    assert st["final"]["merge"] == "left"
+    assert st["final"]["merge_reason"] == "merge conflict"
+    assert st["intent"] is None
+    assert s.show("main", "fT1.txt") == "conflict"
+    assert s.branch_exists(s.run_branch)
+    assert not (repo / ".lemma" / "worktrees" / s.m["run_id"] / "_base").exists()
+
+
+def test_base_worktree_add_failure_leaves_run_branch(make_manifest, repo, fake_path, monkeypatch):
+    git(repo, "checkout", "-q", "-b", "other")
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [final_tw()])
+    real = gitops.git
+
+    def flaky(r, *args, **kw):
+        if args[:2] == ("worktree", "add") and any(a.endswith("_base") for a in args):
+            raise gitops.GitError("boom")
+        return real(r, *args, **kw)
+    monkeypatch.setattr(gitops, "git", flaky)
+    main_before = gitops.head(repo, "main")
+    assert s.sched.run() == "complete"
+    st = s.state()
+    assert st["final"]["merge"] == "left"
+    assert st["final"]["merge_reason"] == "worktree add failed"
+    assert st["intent"] is None
+    assert gitops.head(repo, "main") == main_before
+    assert s.branch_exists(s.run_branch)
