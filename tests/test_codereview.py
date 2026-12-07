@@ -84,3 +84,11 @@ def test_review_branch_worktree_removed_and_user_tree_untouched(tmp_path, repo, 
     summary = (out / "summary.md").read_text()
     assert "| Persona | CLI | Model | Effort | Verdict |" in summary
     assert "| tests_ci | claude | opus | high | CHANGES |" in summary
+
+
+def test_review_branch_retries_missing_verdict_once(tmp_path, repo, fake_path, monkeypatch):
+    branch(repo)
+    res, out, log = run(tmp_path, repo, fake_path, monkeypatch,
+                        [{"cli": "claude", "stdout": "forgot"}, review("APPROVE")], "trivial")
+    assert len(log) == 2
+    assert res["requirements_logic"]["verdict"] == "APPROVE"

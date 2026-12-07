@@ -42,7 +42,8 @@ def test_plan_review_collects_verdicts_and_summary(tmp_path, repo, fake_path, mo
     limited = {"cli": "codex", "exit": 1, "stderr": "429 rate limit exceeded"}
     plan, log = setup(tmp_path, repo, fake_path, monkeypatch,
                       [ok("APPROVE"), limited, limited, ok("CHANGES", "claude"),
-                       {"cli": "codex", "stdout": "no verdict line"}, ok("APPROVE")])
+                       {"cli": "codex", "stdout": "no verdict line"},
+                       {"cli": "codex", "stdout": "still none"}, ok("APPROVE")])
     slots = {"zoom_out": [CODEX], "comprehension": [CODEX, CLAUDE], "readiness": [CODEX]}
     out = tmp_path / "out"
     res = review_plan(plan, repo, "gemini", slots, Supervisor(), out, timeout_s=60,
@@ -55,9 +56,40 @@ def test_plan_review_collects_verdicts_and_summary(tmp_path, repo, fake_path, mo
         assert res[p]["report"].exists()
     first = rows(log)[0]
     assert "PLAN-MARKER" in first["stdin"]
-    assert first["cwd"] == str(repo)
     summary = (out / "summary.md").read_text()
     assert "| Persona | CLI | Model | Effort | Verdict |" in summary
     assert "| comprehension | claude | opus | high | CHANGES |" in summary
     assert "| readiness | codex | gpt-6.2-astra | high | none |" in summary
     assert "comprehension: codex/gpt-6.2-astra -> claude/opus (rate_limited)" in summary
+
+
+def test_plan_review_retries_missing_verdict_once(tmp_path, repo, fake_path, monkeypatch):
+    plan, log = setup(tmp_path, repo, fake_path, monkeypatch,
+                      [{"cli": "codex", "stdout": "forgot"}, ok("CHANGES"),
+                       ok("APPROVE"), ok("APPROVE")])
+    out = tmp_path / "out"
+    res = review_plan(plan, repo, "claude", {p: [CODEX] for p in PERSONAS}, Supervisor(), out)
+    assert len(rows(log)) == 4
+    assert res["zoom_out"]["verdict"] == "CHANGES"
+    assert "VERDICT: CHANGES" in res["zoom_out"]["report"].read_text()
+
+
+def test_plan_review_runs_in_temp_worktree_not_user_tree(tmp_path, repo, fake_path,
+                                                         monkeypatch):
+    import os
+    import subprocess
+    (repo / "a.txt").write_text("user edit\n")
+    plan, log = setup(tmp_path, repo, fake_path, monkeypatch, [ok("APPROVE")] * 3)
+    review_plan(plan, repo, "claude", {p: [CODEX] for p in PERSONAS}, Supervisor(),
+                tmp_path / "out")
+    for r in rows(log):
+        cwd = os.path.realpath(r["cwd"])
+        assert cwd != os.path.realpath(str(repo))
+        assert cwd.startswith(os.path.realpath(str(repo / ".lemma" / "worktrees")) + os.sep)
+        assert os.path.basename(cwd).startswith("planreview-")
+        assert "a.txt" in r["cwd_files"]
+        assert not os.path.exists(cwd)
+    wts = subprocess.run(["git", "-C", str(repo), "worktree", "list"], capture_output=True,
+                         text=True).stdout.strip()
+    assert wts.count("\n") == 0
+    assert (repo / "a.txt").read_text() == "user edit\n"
