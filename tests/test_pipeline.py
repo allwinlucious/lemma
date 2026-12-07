@@ -387,3 +387,12 @@ def test_acceptance_tests_failing_first_is_not_flagged(make_manifest, repo, fake
     r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build(), review("APPROVE")])
     assert r.execute() == "merged"
     assert r.task()["acc_passed_early"] is False
+
+
+def test_ponytail_yields_to_lemma_rules():
+    from lemma.prompts import render
+    b = render("builder", ponytail=True)
+    tail = b.split("Keep it small", 1)[1]
+    assert "Lemma's rules win" in tail
+    for word in ("test", "coverage", "lint", "validation"):
+        assert word in tail
