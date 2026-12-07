@@ -10,14 +10,20 @@ from lemma.proc import Supervisor
 __all__ = ["DetectInfo", "ModelInfo", "discover"]
 
 
-def discover(sup: Supervisor, clis=("claude", "codex", "agy")
+def discover(sup: Supervisor, clis=("claude", "codex", "agy"), include_signed_out: bool = False
              ) -> Dict[str, Tuple[DetectInfo, List[ModelInfo]]]:
+    """Installed, signed-in CLIs and their models. include_signed_out also lists installed
+    but signed-out CLIs, with no models."""
     out = {}
     for cli in clis:
         try:
             ad = get_adapter(cli)
             info = ad.detect(sup)
-            if not (info.installed and info.signed_in):
+            if not info.installed:
+                continue
+            if not info.signed_in:
+                if include_signed_out:
+                    out[cli] = (info, [])
                 continue
             out[cli] = (info, ad.models(sup))
         except Exception:

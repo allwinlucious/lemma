@@ -1,15 +1,14 @@
 #!/bin/sh
-# Launcher: runs the lemma runner from any directory, also through symlinks.
+# Launcher: runs the lemma runner from any directory, also through symlinks. Python runs
+# isolated (-I) so nothing in the current directory or environment can shadow the package.
 self=$0
 while [ -h "$self" ]; do
-    dir=$(cd -P "$(dirname "$self")" && pwd)
+    dir=$(CDPATH= cd -P "$(dirname "$self")" && pwd)
     link=$(readlink "$self")
     case $link in
         /*) self=$link ;;
         *) self=$dir/$link ;;
     esac
 done
-root=$(cd -P "$(dirname "$self")/.." && pwd)
-PYTHONPATH=$root/runner
-export PYTHONPATH
-exec python3 -m lemma "$@"
+root=$(CDPATH= cd -P "$(dirname "$self")/.." && pwd)
+exec python3 -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from lemma import cli; sys.exit(cli.main())' "$root/runner" "$@"

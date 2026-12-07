@@ -67,7 +67,8 @@ def _ps(pid: int) -> Optional[Tuple[int, str]]:
 
 
 def session_pid(ps: Callable[[int], Optional[Tuple[int, str]]] = _ps) -> int:
-    """The nearest ancestor whose command is a claude, codex or agy session; else our parent."""
+    """The nearest ancestor whose command is a claude, codex or agy session (and whose own
+    parent is not init); else our parent."""
     pid, seen = os.getppid(), set()
     while pid > 1 and pid not in seen:
         seen.add(pid)
@@ -75,7 +76,8 @@ def session_pid(ps: Callable[[int], Optional[Tuple[int, str]]] = _ps) -> int:
         if info is None:
             break
         ppid, comm = info
-        if os.path.basename(comm) in SESSION_CLIS:
+        # a session whose parent is init is a daemon that outlives sessions: not ours
+        if os.path.basename(comm) in SESSION_CLIS and ppid > 1:
             return pid
         pid = ppid
     return os.getppid()
@@ -110,7 +112,8 @@ def _parser() -> argparse.ArgumentParser:
     st = sub.add_parser("status", help="JSON: run result, task states and rounds, final gate")
     st.add_argument("--run-dir", required=True, type=Path)
 
-    sub.add_parser("discover", help="JSON: installed, signed-in CLIs and their models")
+    dc = sub.add_parser("discover", help="JSON: installed CLIs, sign-in state, models")
+    parent(dc)
     sc = sub.add_parser("scores", help="JSON: LiveBench snapshot in use (refreshes if stale)")
     sc.add_argument("--need", nargs="+", action="extend", default=[], metavar="NAME",
                     help="model names that should be scored (missing ones trigger a refresh)")
@@ -118,9 +121,11 @@ def _parser() -> argparse.ArgumentParser:
     ln.add_argument("--draft", required=True, type=Path)
     ln.add_argument("--out", required=True, type=Path)
     ln.add_argument("--discovered", type=Path, help="discover output to use instead of probing")
+    parent(ln)
     pf = sub.add_parser("preflight", help="JSON: problems that block a run (empty = ready)")
     pf.add_argument("--manifest", required=True, type=Path)
     pf.add_argument("--discovered", type=Path, help="discover output to use instead of probing")
+    parent(pf)
     rp = sub.add_parser("review-plan", help="cross-family plan review (JSON verdicts)")
     rp.add_argument("--plan", required=True, type=Path)
     rp.add_argument("--repo", required=True, type=Path)
@@ -268,26 +273,28 @@ def _discovered_json(found: Dict[str, Tuple[DetectInfo, List[ModelInfo]]]) -> di
             for c, (info, models) in found.items()}
 
 
-def _discovered_from(path: Optional[Path]) -> Dict[str, Tuple[DetectInfo, List[ModelInfo]]]:
-    from .discovery import discover
+def _discovered_from(path: Optional[Path], parent_pid: int
+                     ) -> Dict[str, Tuple[DetectInfo, List[ModelInfo]]]:
+    """Signed-in CLIs, probed (under a supervisor tied to the session) or from a file."""
+    from . import discovery
     if path is None:
-        return discover(Supervisor())
+        return discovery.discover(_supervisor(parent_pid))
     data = _read_json(path, "discovered")
     try:
         return {c: (DetectInfo(bool(d["installed"]), str(d["version"]), bool(d["signed_in"])),
                     [ModelInfo(**m) for m in d["models"]])
-                for c, d in data.items()}
+                for c, d in data.items() if d["installed"] and d["signed_in"]}
     except (AttributeError, KeyError, TypeError) as e:
         raise _BadInput("discovered %s: not discover output (%s)" % (path, e))
 
 
-def _discover(args) -> int:
-    from .discovery import discover
-    _out(_discovered_json(discover(Supervisor())))
+def _discover(args, parent_pid: int) -> int:
+    from . import discovery
+    _out(_discovered_json(discovery.discover(_supervisor(parent_pid), include_signed_out=True)))
     return EXIT_OK
 
 
-def _scores(args) -> int:
+def _scores(args, parent_pid=None) -> int:
     from .scores import load_scores
     sc = load_scores(need=frozenset(args.need))
     _out({"release": sc.get("release", ""), "origin": sc.get("origin"),
@@ -295,7 +302,7 @@ def _scores(args) -> int:
     return EXIT_OK
 
 
-def _lineup(args) -> int:
+def _lineup(args, parent_pid: int) -> int:
     from .config import load_config
     from .lineup import LineupError, propose
     from .scores import load_scores
@@ -306,7 +313,7 @@ def _lineup(args) -> int:
     config, problems = load_config(Path(draft["repo"]))
     if problems:
         raise _BadInput("config: " + "; ".join(problems))
-    found = _discovered_from(args.discovered)
+    found = _discovered_from(args.discovered, parent_pid)
     available = [m for _, models in found.values() for m in models]
     scores = load_scores(need=frozenset(m.base for m in available),
                          max_age_days=config["score_max_age_days"])
@@ -315,8 +322,13 @@ def _lineup(args) -> int:
                       lambda c, role: get_adapter(c).can_enforce(role))
     except LineupError as e:
         _err(str(e))
+        _out({"error": str(e)})
         return EXIT_PARTIAL
     run = dict(draft, lineup=res["lineup"], degraded=res["degraded"])
+    # run settings the draft (the run approval) leaves out come from the config
+    run.setdefault("ponytail", config["ponytail"])
+    run.setdefault("merge", config["merge"])
+    run["limits"] = dict(config["limits"], **(draft.get("limits") or {}))
     run["tasks"] = [dict(t, panel=res["panels"][t["id"]]) for t in draft["tasks"]]
     problems = validate(run)
     if problems:
@@ -328,14 +340,16 @@ def _lineup(args) -> int:
     return EXIT_OK
 
 
-def _preflight(args) -> int:
+def _preflight(args, parent_pid: int) -> int:
     from .preflight import preflight
     try:
         m = load_manifest(args.manifest)
     except ManifestError as e:
         raise _BadInput(str(e))
-    problems = preflight(m, Supervisor(),
-                         _discovered_from(args.discovered) if args.discovered else None)
+    if args.discovered:  # nothing to probe
+        problems = preflight(m, None, _discovered_from(args.discovered, parent_pid))
+    else:
+        problems = preflight(m, _supervisor(parent_pid))
     _out(problems)
     return EXIT_PARTIAL if any(not p.startswith("warning:") for p in problems) else EXIT_OK
 
@@ -394,10 +408,9 @@ def _review(args, parent_pid: int) -> int:
     return _review_out(res, args.out)
 
 
-PLANNING = {"discover": _discover, "scores": _scores, "lineup": _lineup,
+COMMANDS = {"run": _run, "resume": _resume, "review-plan": _review_plan, "review": _review,
+            "discover": _discover, "scores": _scores, "lineup": _lineup,
             "preflight": _preflight}
-SESSION_BOUND = {"run": _run, "resume": _resume, "review-plan": _review_plan,
-                 "review": _review}
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -406,11 +419,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _clean(args)
     if args.cmd == "status":
         return _status(args)
+    parent_pid = getattr(args, "parent_pid", None)
+    if parent_pid == "auto":
+        parent_pid = session_pid()
     try:
-        if args.cmd in PLANNING:
-            return PLANNING[args.cmd](args)
-        parent_pid = session_pid() if args.parent_pid == "auto" else args.parent_pid
-        return SESSION_BOUND[args.cmd](args, parent_pid)
+        return COMMANDS[args.cmd](args, parent_pid)
     except _BadInput as e:
         _err(str(e))
         return EXIT_INVALID

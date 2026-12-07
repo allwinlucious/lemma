@@ -175,21 +175,34 @@ def _fresh_cache(tmp_path, monkeypatch, models):
     return calls
 
 
-def test_cli_discover_prints_signed_in_clis_and_models(fake_path, monkeypatch, capsys):
+def test_cli_discover_prints_clis_and_models(fake_path):
     fx = lambda n: (FIX_DISC / n).read_text()
-    _env_for(fake_path, [
+    env = fake_path([
         _step("claude", "claude 1.2.3\n"), _step("claude", fx("claude_auth_status.json")),
         _step("codex", "codex 1.2.3\n"), _step("codex", "Logged in using ChatGPT"),
         _step("codex", fx("codex_models.json")),
-        _step("agy", "agy 1.2.3\n"), _step("agy", "", 1)], monkeypatch)
-    assert cli.main(["discover"]) == 0
-    out = json.loads(capsys.readouterr().out)
-    assert sorted(out) == ["claude", "codex"]
+        _step("agy", "agy 1.2.3\n"), _step("agy", "", 1)])
+    p = _sub(["discover", "--parent-pid", str(os.getpid())], env)
+    assert p.returncode == 0, p.stderr
+    out = json.loads(p.stdout)
+    assert sorted(out) == ["agy", "claude", "codex"]
+    assert out["agy"] == {"installed": True, "version": "agy 1.2.3", "signed_in": False,
+                          "models": []}  # signed out: listed so the skill can say so
     assert out["claude"]["installed"] and out["claude"]["signed_in"]
     assert out["codex"]["version"] == "codex 1.2.3"
     assert "opus" in [m["id"] for m in out["claude"]["models"]]
     m = {m["id"]: m for m in out["codex"]["models"]}["gpt-6.2-sol"]
     assert m["family"] == "gpt" and m["cli"] == "codex" and m["efforts"][:2] == ["low", "medium"]
+
+
+def test_cli_discover_installs_supervisor_with_parent_pid(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(cli.Supervisor, "install", lambda self: seen.append(self.parent_pid))
+    monkeypatch.setattr("lemma.discovery.discover", lambda sup, **kw: {})
+    for cmd in (["discover"], ["preflight", "--manifest", "/nonexistent.json"]):
+        cli.main(cmd + ["--parent-pid", "4242"])
+    assert seen == [4242]  # preflight with a bad manifest never probes
+    capsys.readouterr()
 
 
 def test_cli_scores_uses_fresh_cache(tmp_path, monkeypatch, capsys):
@@ -239,6 +252,47 @@ def test_cli_lineup_single_family_is_degraded(make_manifest, repo, tmp_path, mon
     printed = json.loads(capsys.readouterr().out)
     assert printed["degraded"] is True
     assert json.loads(out.read_text())["degraded"] is True
+
+
+def test_cli_lineup_fills_run_settings_from_config(make_manifest, repo, tmp_path,
+                                                   monkeypatch, capsys):
+    _fresh_cache(tmp_path, monkeypatch, {"claude-opus-5.5": {"coding": 80.0}})
+    cfg = tmp_path / "xdg-config" / "lemma" / "config.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(json.dumps({"ponytail": False, "merge": "manual",
+                               "limits": {"task_rounds": 5, "run_repairs": 4}}))
+    disc = str(_discovered(tmp_path))
+    draft = make_manifest(repo=str(repo))
+    for k in ("lineup", "ponytail", "merge", "limits"):
+        del draft[k]
+    out = tmp_path / "run.json"
+    args = ["lineup", "--draft", str(write(tmp_path, draft, "draft.json")), "--out", str(out),
+            "--discovered", disc]
+    assert cli.main(args) == 0
+    run = json.loads(out.read_text())
+    assert run["ponytail"] is False and run["merge"] == "manual"
+    assert run["limits"]["task_rounds"] == 5 and run["limits"]["run_repairs"] == 4
+    assert run["limits"]["goldfish_timeout_s"] == 1800
+    draft.update(ponytail=True, merge="auto", limits={"task_rounds": 1})  # run approval wins
+    write(tmp_path, draft, "draft.json")
+    assert cli.main(args) == 0
+    run = json.loads(out.read_text())
+    assert run["ponytail"] is True and run["merge"] == "auto"
+    assert run["limits"]["task_rounds"] == 1 and run["limits"]["run_repairs"] == 4
+    capsys.readouterr()
+
+
+def test_cli_lineup_error_prints_json(make_manifest, repo, tmp_path, monkeypatch, capsys):
+    _fresh_cache(tmp_path, monkeypatch, {})
+    draft = make_manifest(repo=str(repo))
+    del draft["lineup"]
+    empty = tmp_path / "none.json"
+    empty.write_text("{}")
+    out = tmp_path / "run.json"
+    assert cli.main(["lineup", "--draft", str(write(tmp_path, draft, "draft.json")),
+                     "--out", str(out), "--discovered", str(empty)]) == 1
+    assert "no usable model" in json.loads(capsys.readouterr().out)["error"]
+    assert not out.exists()
 
 
 def test_cli_lineup_bad_draft_exits_2(tmp_path, capsys):
@@ -354,6 +408,10 @@ def test_session_pid_walks_ancestors_with_fake_ps(monkeypatch):
     tree[80] = (70, "bash")
     assert cli.session_pid(ps=tree.get) == 100  # no session: our parent
     assert cli.session_pid(ps=lambda pid: None) == 100  # ps failed
+    daemon = {100: (90, "-zsh"), 90: (1, "/usr/local/bin/claude")}
+    assert cli.session_pid(ps=daemon.get) == 100  # a daemon outlives sessions: not one
+    nested = {100: (90, "sh"), 90: (80, "codex"), 80: (1, "claude")}
+    assert cli.session_pid(ps=nested.get) == 90
 
 
 def test_parent_pid_auto_finds_session_ancestor(tmp_path):
@@ -391,3 +449,12 @@ def test_bin_lemma_runs_from_any_cwd(tmp_path, make_manifest, repo):
                            env=env, capture_output=True, text=True, timeout=60)
         assert p.returncode == 0, p.stderr
         assert json.loads(p.stdout)["tasks"]["T1"]["state"] == "pending"
+    bogus = tmp_path / "work"
+    (bogus / "lemma").mkdir(parents=True)
+    (bogus / "lemma" / "__init__.py").write_text("raise SystemExit('shadowed')\n")
+    (bogus / "lemma" / "__main__.py").write_text("raise SystemExit('shadowed')\n")
+    p = subprocess.run([str(links / "lemma"), "status", "--run-dir", str(rd)], cwd=str(bogus),
+                       env=dict(env, CDPATH=str(tmp_path)), capture_output=True, text=True,
+                       timeout=60)
+    assert p.returncode == 0, p.stderr
+    assert "shadowed" not in p.stderr
