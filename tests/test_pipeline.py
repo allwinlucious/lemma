@@ -343,3 +343,33 @@ def test_render_ponytail_and_verdict_line():
     for name in ("reviewer", "reviewer_blind"):
         assert render(name).rstrip("\n").splitlines()[-1] == \
             "End your answer with exactly one line: VERDICT: APPROVE or VERDICT: CHANGES"
+
+
+def test_errored_builder_attempts_leave_no_edits(make_manifest, repo, fake_path, monkeypatch):
+    """Each retry/fallback starts from the tree as it was before the call."""
+    partial1 = {"cli": "codex", "exit": 1, "stderr": "boom",
+                "write": {"junk1.txt": "half\n", "a.txt": "clobbered\n"}, "commit": True}
+    partial2 = {"cli": "codex", "exit": 1, "stderr": "boom", "write": {"junk2.txt": "half\n"}}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), partial1, partial2, build(), review("APPROVE")],
+            lineup={"builder": [dict(CODEX, model="gpt-a"), dict(CODEX, model="gpt-b")]})
+    assert r.execute() == "merged"
+    files = r.run_files()
+    assert "junk1.txt" not in files and "junk2.txt" not in files
+    assert r.show("a.txt") == "one"
+    assert r.show("feature.txt") == "ok"
+    # the retry and the fallback each saw a clean tree
+    assert [("junk1.txt" in row["cwd_files"]) for row in r.log("codex")] == [False] * 3
+
+
+def test_errored_fixer_attempts_leave_no_edits(make_manifest, repo, fake_path, monkeypatch):
+    partial = {"cli": "codex", "exit": 1, "stderr": "boom", "write": {"junk.txt": "half\n"}}
+    fix = {"cli": "codex", "write": {"docs.txt": "documented\n"}, "stdout": "fixed"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build(), review("CHANGES", "add docs"), partial, partial, fix,
+             review("APPROVE")],
+            lineup={"builder": [dict(CODEX, model="gpt-a"), dict(CODEX, model="gpt-b")]})
+    assert r.execute() == "merged"
+    assert "junk.txt" not in r.run_files()
+    assert r.show("docs.txt") == "documented"
+    assert r.show("feature.txt") == "ok"

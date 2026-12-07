@@ -19,6 +19,7 @@ EXCLUDE = [SUBMISSION, ".%s-prompt.md" % NAME]
 BLIND = "robustness_blind"
 FINAL = "_final"  # lineup key and call_slot task_id of the final integration gate
 _RETRY_SAME = (RunStatus.RATE_LIMITED, RunStatus.TIMEOUT)  # retried after backoff_s
+EDIT_ROLES = ("test_writer", "builder", "fixer")  # roles that change the task worktree
 
 
 class SlotsExhausted(Exception):
@@ -74,6 +75,8 @@ class TaskPipeline:
         author_family: a family, or a collection of families, that must not be used.
         RATE_LIMITED/TIMEOUT retry the same slot once after backoff_s, ERROR retries it
         once at once; a second failure, AUTH_ERROR or a CLI that cannot start moves on.
+        In the task worktree an edit role's retry or fallback starts from the commit seen
+        before the call, so a failed attempt's partial edits never reach a commit.
         """
         key = role if persona is None else "%s:%s" % (role, persona)
         if author_family is None:
@@ -82,12 +85,20 @@ class TaskPipeline:
             excluded = {author_family}
         else:
             excluded = set(author_family)
+        reset_to = None
+        if role in EDIT_ROLES and Path(cwd) == task_wt(self.m, task_id):
+            reset_to = gitops.head(cwd, "HEAD")
+        tried = False
         for slot in slots:
             if any(not independent(slot, {"family": f}) for f in excluded):
                 continue
             adapter = get_adapter(slot["cli"])
             res = None
             for attempt in (0, 1):
+                if tried and reset_to is not None:
+                    gitops.git(cwd, "reset", "-q", "--hard", reset_to)
+                    gitops.git(cwd, "clean", "-fdq")
+                tried = True
                 try:
                     res = adapter.run(self.sup, role, slot, Path(cwd), prompt, self.timeout)
                 except OSError as e:  # CLI missing or not executable: try the next slot
