@@ -396,3 +396,11 @@ def test_ponytail_yields_to_lemma_rules():
     assert "Lemma's rules win" in tail
     for word in ("test", "coverage", "lint", "validation"):
         assert word in tail
+
+
+def test_pipeline_fills_default_limits(make_manifest, tmp_path):
+    m = make_manifest()
+    del m["limits"]
+    pipe = TaskPipeline(m, None, None, tmp_path)
+    assert pipe.timeout == 1800
+    assert pipe.limits["task_rounds"] == 2 and pipe.limits["verdict_retries"] == 1

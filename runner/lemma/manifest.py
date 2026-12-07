@@ -3,12 +3,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
 PERSONAS = ("requirements_logic", "regression", "robustness_blind", "security",
             "tests_ci", "design", "performance")
 SLOT_KEYS = ("cli", "model", "effort", "family")
+CLIS = ("claude", "codex", "agy")
+DEFAULT_LIMITS = {"task_rounds": 2, "run_repairs": 2, "verdict_retries": 1,
+                  "goldfish_timeout_s": 1800}
 
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -24,6 +28,27 @@ def safe_id(value) -> bool:
             and "--" not in value and ".." not in value)
 
 
+def limits(data):
+    """The run's limits: the manifest's values over the defaults."""
+    return dict(DEFAULT_LIMITS, **(data.get("limits") or {}))
+
+
+def _check_limits(data, problems):
+    if "limits" not in data:
+        return
+    lim = data["limits"]
+    if not isinstance(lim, dict):
+        problems.append("limits must be an object")
+        return
+    for k in DEFAULT_LIMITS:
+        if k not in lim:
+            continue
+        low = 0 if k == "verdict_retries" else 1
+        v = lim[k]
+        if type(v) is not int or v < low:  # bool is an int subclass: excluded by type()
+            problems.append("limits.%s must be an integer >= %d" % (k, low))
+
+
 def _slot_list(label, slots, problems):
     """Check a fallback list of slots; return its valid slots."""
     if not isinstance(slots, list) or not slots:
@@ -34,6 +59,9 @@ def _slot_list(label, slots, problems):
         if not isinstance(s, dict) or any(not isinstance(s.get(k), str) or not s.get(k) for k in SLOT_KEYS):
             problems.append("%s[%d]: slot needs %s" % (label, i, ", ".join(SLOT_KEYS)))
         else:
+            if s["cli"] not in CLIS:
+                problems.append("%s[%d]: cli %r must be one of %s"
+                                % (label, i, s["cli"], "|".join(CLIS)))
             good.append(s)
     return good
 
@@ -133,11 +161,20 @@ def validate(data):
         problems.append("run_id %r must match [A-Za-z0-9][A-Za-z0-9_.-]* without '--' or '..'"
                         % (data["run_id"],))
 
+    repo = data.get("repo")
+    if repo and not (isinstance(repo, str) and os.path.isabs(repo)):
+        problems.append("repo must be an absolute path, got %r" % (repo,))
+    _check_limits(data, problems)
+
     checks = data.get("checks")
     if not checks:
         problems.append("checks must not be empty")
     else:
         _dicts("checks", checks, problems)
+        for i, c in enumerate(checks if isinstance(checks, list) else []):
+            if isinstance(c, dict) and any(not isinstance(c.get(k), str) or not c.get(k)
+                                           for k in ("name", "cmd")):
+                problems.append("checks[%d]: needs a non-empty string name and cmd" % i)
 
     lead = data.get("lead")
     lead_fam = None

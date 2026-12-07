@@ -2,7 +2,8 @@ import copy
 
 import pytest
 
-from lemma.manifest import ManifestError, load_manifest, manifest_hash, task_order, validate
+from lemma.manifest import (DEFAULT_LIMITS, ManifestError, limits, load_manifest, manifest_hash,
+                            task_order, validate)
 
 
 def has(problems, *words):
@@ -193,3 +194,53 @@ def test_safe_ids_accepted(make_manifest):
     lineup = copy.deepcopy(make_manifest()["lineup"])
     lineup["T1.a_b-2"] = lineup.pop("T1")
     assert validate(make_manifest(run_id="20261206-demo.1", tasks=[t], lineup=lineup)) == []
+
+
+@pytest.mark.parametrize("check", [{"name": "unit"}, {"cmd": "true"}, {"name": "", "cmd": "true"},
+                                   {"name": "unit", "cmd": ""}, {"name": "unit", "cmd": 5},
+                                   {"name": 1, "cmd": "true"}])
+def test_check_needs_name_and_cmd(make_manifest, check):
+    assert has(validate(make_manifest(checks=[check])), "checks[0]", "name", "cmd")
+
+
+def test_slot_cli_must_be_known(make_manifest):
+    m = make_manifest()
+    m["lineup"]["T1"]["builder"][0]["cli"] = "cursor"
+    assert has(validate(m), "lineup.T1.builder[0]", "cursor", "claude|codex|agy")
+    m = make_manifest()
+    m["lead"]["cli"] = "gpt"
+    assert has(validate(m), "lead", "gpt")
+
+
+@pytest.mark.parametrize("repo", ["relative/repo", "./repo", "~/repo", 5])
+def test_repo_must_be_absolute(make_manifest, repo):
+    assert has(validate(make_manifest(repo=repo)), "repo", "absolute")
+
+
+def test_limits_optional_with_defaults(make_manifest):
+    m = make_manifest()
+    del m["limits"]
+    assert validate(m) == []
+    assert limits(m) == {"task_rounds": 2, "run_repairs": 2, "verdict_retries": 1,
+                         "goldfish_timeout_s": 1800}
+    assert DEFAULT_LIMITS == limits(m)
+
+
+def test_limits_partial_fills_defaults(make_manifest):
+    m = make_manifest(limits={"task_rounds": 5, "verdict_retries": 0})
+    assert validate(m) == []
+    assert limits(m) == {"task_rounds": 5, "run_repairs": 2, "verdict_retries": 0,
+                         "goldfish_timeout_s": 1800}
+
+
+@pytest.mark.parametrize("key,value", [("task_rounds", 0), ("task_rounds", -1),
+                                       ("run_repairs", 0), ("goldfish_timeout_s", 0),
+                                       ("goldfish_timeout_s", "1800"), ("task_rounds", 1.5),
+                                       ("task_rounds", True), ("verdict_retries", -1),
+                                       ("verdict_retries", None)])
+def test_bad_limit_values_rejected(make_manifest, key, value):
+    assert has(validate(make_manifest(limits={key: value})), "limits.%s" % key)
+
+
+def test_limits_must_be_object(make_manifest):
+    assert has(validate(make_manifest(limits=[2])), "limits")

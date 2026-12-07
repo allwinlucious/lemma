@@ -11,6 +11,7 @@ from . import NAME, gitops
 from .adapters import get_adapter
 from .adapters.base import RunResult, RunStatus
 from .families import independent
+from .manifest import limits
 from .prompts import persona_text, render
 from .verdict import panel_decision, parse_verdict
 
@@ -60,7 +61,7 @@ class TaskPipeline:
         self.sup = sup
         self.run_dir = Path(run_dir)
         self.backoff_s = backoff_s
-        self.limits = manifest["limits"]
+        self.limits = limits(manifest)
         self.timeout = int(self.limits["goldfish_timeout_s"])
         p = paths(manifest)
         self.repo, self.run_branch, self.run_wt = p["repo"], p["run_branch"], p["run_wt"]
@@ -271,7 +272,7 @@ class TaskPipeline:
                                 diff_path=str(diff_path), red_flags=red_flags, **common)
             verdict, output = None, ""
             try:
-                for attempt in range(1 + int(self.limits.get("verdict_retries", 1))):
+                for attempt in range(1 + int(self.limits["verdict_retries"])):
                     res, _ = self.call_slot(tid, role, persona, lineup["reviewers"][persona], cwd,
                                             prompt, authors)
                     output = res.output
