@@ -55,7 +55,7 @@ def test_agy_effort_suffix_replaced():
     # no read_dirs given: cwd only (reads outside need read_file(<dir>) rules, see below)
     assert json.loads(r[r.index("--settings") + 1]) == {"permissions": {"allow": []}}
     plain, _ = _argv("agy", "reviewer", dict(SLOT, model="gemini-3"))
-    assert plain[plain.index("--model") + 1] == "gemini-3"
+    assert plain[plain.index("--model") + 1] == "gemini-3-high"  # R6
 
 
 def test_no_bypass_flags_ever():
@@ -392,7 +392,7 @@ def test_no_out_dir_leak_when_tmp_setup_fails(tmp_path, fake_path, monkeypatch):
 
 def test_agy_discovered_model_gets_effort_suffix():
     # discovery stores bare ids; the lineup slot carries the listed efforts; argv appends
-    # -<effort> when that combination was listed (else the bare id)
+    # -<effort> for the selected combination
     from lemma.config import DEFAULTS
     from lemma.lineup import propose
     ad = get_adapter("agy")
@@ -416,12 +416,17 @@ def test_agy_discovered_model_gets_effort_suffix():
     assert a[a.index("--model") + 1] == "%s-%s" % (rev["model"], rev["effort"])
 
 
-def test_agy_bare_model_without_listed_effort_stays_bare():
-    for slot in (dict(SLOT, model="gemini-pro-orchestrator-argon", efforts=[]),
-                 dict(SLOT, model="gemini-4-neon"),  # hand-written slot: efforts unknown
-                 dict(SLOT, model="gemini-4-neon", efforts=["low"])):  # high not listed
-        a, _ = _argv("agy", "reviewer", slot)
-        assert a[a.index("--model") + 1] == slot["model"]
+@pytest.mark.parametrize("metadata", [{}, {"efforts": []}, {"efforts": ["low"]}])
+def test_agy_bare_model_gets_effort_suffix(metadata):
+    # R6: hand-written and stale slots still invoke the requested effort.
+    argv, _ = _argv("agy", "reviewer", dict(SLOT, model="gemini-4-neon", **metadata))
+    assert argv[argv.index("--model") + 1] == "gemini-4-neon-high"
+
+
+def test_agy_suffixed_model_effort_swapped():
+    # R6
+    argv, _ = _argv("agy", "reviewer", dict(SLOT, model="gemini-4-neon-low"))
+    assert argv[argv.index("--model") + 1] == "gemini-4-neon-high"
 
 
 def test_agy_max_suffix_swapped():
@@ -434,3 +439,41 @@ def test_auth_words_in_project_output_on_stdout_are_not_auth():
     assert classify_status(R(1, out)) == RunStatus.ERROR
     assert classify_status(R(1, "401 Unauthorized")) == RunStatus.ERROR
     assert classify_status(R(1, "", "401 Unauthorized")) == RunStatus.AUTH_ERROR
+
+
+def test_auth_on_stderr():
+    # R7
+    assert classify_status(R(1, err="Please run /login")) == RunStatus.AUTH_ERROR
+
+
+@pytest.mark.parametrize("message", ["Please run /login", "Please sign in",
+                                     "Not logged in", "Invalid API key"])
+def test_auth_line_on_stdout(message):
+    # R7: the CLI message can occur after other output.
+    assert classify_status(R(1, "Starting reviewer\n" + message + "\n")) == RunStatus.AUTH_ERROR
+
+
+def test_auth_phrase_inside_test_output_is_error():
+    # R7
+    assert classify_status(R(1, 'AssertionError: expected "Please sign in"')) == RunStatus.ERROR
+
+
+def test_codex_usage_limit_is_rate_limited_not_auth():
+    # R15
+    stderr = "ERROR: You’ve hit your usage limit. Upgrade to Pro (...) or try again at 10:42 PM."
+    assert classify_status(R(1, err=stderr)) == RunStatus.RATE_LIMITED
+
+
+CLAUDE_CREDITS = ("Fable 5.2 requires usage credits. Switch to another model, or manage "
+                  "usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, "
+                  "to continue.")
+
+
+def test_claude_requires_credits_unavailable():
+    # R15: the CLI returns success for this refusal.
+    assert classify_status(R(0, CLAUDE_CREDITS)) == RunStatus.UNAVAILABLE
+
+
+def test_successful_report_quoting_credit_message_is_ok():
+    # R15
+    assert classify_status(R(0, "I documented this error:\n" + CLAUDE_CREDITS)) == RunStatus.OK

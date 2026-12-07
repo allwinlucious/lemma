@@ -58,3 +58,13 @@ def test_bare_discovered_gemini_ids_keep_their_tier():
     assert classify("gemini-4-neon", t) == ("gemini", "strong")
     assert classify("gemini-4-carbon", t) == ("gemini", "strong")
     assert classify("gemini-4-hydrogen", t) == ("gemini", "mid")
+
+
+def test_gemini_bare_and_variants():
+    # R8: a hyphen marks a variant. A longer word falls through to the Gemini default.
+    table = load_families()
+    for name in ("neon", "argon", "carbon"):
+        base = "gemini-4-" + name
+        assert classify(base, table) == ("gemini", "strong")
+        assert classify(base + "-high", table) == ("gemini", "strong")
+        assert classify(base + "ate", table) == ("gemini", "mid")
