@@ -1,6 +1,7 @@
 """Skill files: valid frontmatter, only real runner subcommands, never detach the runner."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -54,7 +55,24 @@ def test_skills_cover_their_subcommands():
     assert {"discover", "scores", "lineup", "review-plan", "preflight"} \
         <= set(CMD_RE.findall(_text("lemma-plan")))
     assert {"run", "status", "resume", "clean"} <= set(CMD_RE.findall(_text("lemma-build")))
-    assert "review" in set(CMD_RE.findall(_text("lemma-review")))
+    assert {"discover", "lineup", "review"} <= set(CMD_RE.findall(_text("lemma-review")))
+
+
+@pytest.mark.parametrize("panel", ["trivial", "routine", "high"])
+def test_review_skill_draft_passes_lineup(panel, repo, tmp_path, monkeypatch, capsys):
+    from test_cli import _discovered, _fresh_cache
+    _fresh_cache(tmp_path, monkeypatch, {})
+    block = re.search(r"```json\n(.*?)```", _text("lemma-review"), re.S).group(1)
+    for k, v in {"<YYYYMMDD-HHMMSS>": "20261207-120000", "<REPO absolute>": str(repo),
+                 "<base>": "main", "<cli>": "claude", "<model>": "opus",
+                 "<family>": "claude", "<panel>": panel}.items():
+        block = block.replace(k, v)
+    draft, out = tmp_path / "draft.json", tmp_path / "lineup.json"
+    draft.write_text(block)
+    assert cli.main(["lineup", "--draft", str(draft), "--out", str(out),
+                     "--discovered", str(_discovered(tmp_path))]) == 0, capsys.readouterr()
+    run = json.loads(out.read_text())
+    assert set(run["lineup"]["T1"]["reviewers"]) == set(run["tasks"][0]["panel"])
 
 
 @pytest.mark.parametrize("name", SKILLS)

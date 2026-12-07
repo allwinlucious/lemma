@@ -12,7 +12,7 @@ You are the **lead**. The runner does the work with goldfish; you start it, watc
 
 1. Resolve the runner once: `LEMMA="<this skill's directory>/../../bin/lemma"` (absolute path). Every command below is `"$LEMMA" <subcommand>`.
 2. `RUN` is the run directory `<repo>/.lemma/runs/<run_id>` from lemma-plan (or the one the user names). It holds `run.json`.
-3. Check the approval still holds: the SHA-256 of `$RUN/run.json` (same python3 one-liner as lemma-plan) must equal `$RUN/approved.sha256`. If it is missing or differs, stop and go back to lemma-plan's approval gate.
+3. Check the approval still holds: the output of `python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$RUN/run.json"` must equal the contents of `$RUN/approved.sha256`. If it is missing or differs, stop and go back to lemma-plan's approval gate.
 
 ## 1. Start the run
 
@@ -28,13 +28,13 @@ Every minute or so, while the runner is alive:
 
 `"$LEMMA" status --run-dir "$RUN"`
 
-stdout: `{"result": null|"complete"|"partial"|"failed", "tasks": {"T1": {"state", "rounds"}}, "final": {...}}`. States go pending → ready → testing → building → checking → in_review → fixing → merged | failed | blocked.
+Right after the start it may exit 2 because `state.json` does not exist yet: wait a few seconds and retry. stdout: `{"result": null|"complete"|"partial"|"failed", "tasks": {"T1": {"state", "rounds"}}, "final": {...}}`. States go pending → ready → testing → building → checking → in_review → fixing → merged | failed | blocked.
 
 Relay only changes, one line each, e.g. `T2: in_review → fixing (round 1)` or `T1: merged`. Say nothing when nothing changed. If the user asks for detail, read the task's logs and reports under `$RUN`.
 
 ## 3. When the runner exits
 
-On success it prints the path of `$RUN/report.md` on stdout. Exit codes:
+On exit 0 and 1 it prints the path of `$RUN/report.md` on stdout. Exit codes:
 
 | Exit | Meaning | What to do |
 |---|---|---|

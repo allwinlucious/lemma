@@ -18,9 +18,22 @@ A standalone review. Fresh goldfish from other model families review committed c
 
 ## 2. Pick reviewers
 
-1. `"$LEMMA" discover > "$OUT_BASE/discovered.json"` where `OUT_BASE="$REPO/.lemma/reviews/<YYYYMMDD-HHMMSS>"` (create it; add `.lemma/` to `.git/info/exclude` if it is not there).
-2. Write `$OUT_BASE/slots.json`: for each persona of the panel (`requirements_logic`, `tests_ci`, `regression`, `robustness_blind`, `security`), an ordered list of slots `{"cli", "model", "effort", "family"}` from signed-in CLIs, **never of the author family**, strongest first, spread across families where possible. Effort: `medium` for trivial/routine, `high` for high. Optionally `"$LEMMA" scores` to rank models by their LiveBench snapshot.
-3. If no model outside the author family is available, tell the user a cross-family review is not possible and stop.
+Reuse the lineup proposer to get ranked slots; it never touches the repo.
+
+1. `OUT_BASE="$REPO/.lemma/reviews/<YYYYMMDD-HHMMSS>"`; create it and add `.lemma/` to `.git/info/exclude` if it is not there.
+2. `"$LEMMA" discover > "$OUT_BASE/discovered.json"`. You need a signed-in CLI with a model outside the author family; if there is none, tell the user a cross-family review is not possible and stop.
+3. Write a throwaway `$OUT_BASE/draft.json` with one task whose `risk` equals the panel (`trivial`, `routine` or `high`). `lead` is the author's slot (for `human`, use your own slot); the check is never run:
+   ```json
+   {"schema": 1, "run_id": "review-<YYYYMMDD-HHMMSS>", "repo": "<REPO absolute>",
+    "base_branch": "<base>", "mode": "local",
+    "lead": {"cli": "<cli>", "model": "<model>", "effort": "high", "family": "<family>"},
+    "requirements": [{"id": "R1", "text": "review"}],
+    "checks": [{"name": "none", "cmd": "true"}],
+    "tasks": [{"id": "T1", "title": "review", "depends_on": [], "requirements": ["R1"],
+               "risk": "<panel>"}]}
+   ```
+4. `"$LEMMA" lineup --draft "$OUT_BASE/draft.json" --out "$OUT_BASE/lineup.json" --discovered "$OUT_BASE/discovered.json"` (exit 1: no usable model, stop; exit 2: fix the draft per stderr).
+5. Write `$OUT_BASE/slots.json`: for each persona in `lineup.T1.reviewers` of `lineup.json`, its ordered slot list **with every slot of the author family removed**. If a persona's list becomes empty, fill it from the remaining non-author slots of the other personas, then of `lineup.T1.test_writer` and `lineup.T1.builder`.
 
 ## 3. Run
 
@@ -28,7 +41,7 @@ A standalone review. Fresh goldfish from other model families review committed c
 
 Run it in the foreground (or the host's long-running mode, tied to this session); it can take several minutes per persona.
 
-- stdout: per persona `slot` (the slot that answered), `verdict` (`APPROVE`, `CHANGES` or null) and `report` path, plus `summary` (a Markdown table).
+- stdout: `personas` maps each persona to `slot` (the slot that answered), `verdict` (`APPROVE`, `CHANGES` or null) and `report` (path); `summary` is the path of `summary.md`, a Markdown table of them.
 - Exit 0: every persona gave a verdict. Exit 1: at least one gave none (say which). Exit 2: bad input such as an unknown ref or a bad slots file (stderr says what).
 
 ## 4. Summarise

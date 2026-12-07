@@ -33,7 +33,7 @@ Write `$RUN/plan.md` section by section. Show each section and get the user's OK
    - CI exists: suggest improvements. If the user accepts, Lemma owns CI from then on; if they decline, Lemma does not touch CI.
    - Either way, record the repo's existing check commands (lint, tests, build) for local runs.
 3. **Checks**: the exact commands the runner runs in each task worktree, as `name: cmd`. They must pass on the finished code and exist on PATH or in the repo. At least one.
-4. **Tasks**, in dependency order. Each task has: `id` (e.g. `T1`; letters, digits, `.`, `_`, `-`, no `--`), title, scope, files touched, `depends_on`, the requirement IDs it covers, `risk` (`trivial | routine | high`, with one line why), whether it is performance-sensitive, and a **test spec**: unit and acceptance tests, each mapped to requirement IDs, with the exact interfaces (module paths, function signatures, CLI flags) the tests call, so tests written before the code compile. Panel size follows risk: trivial one reviewer, routine requirements & logic + tests & CI, high the full panel. Tell the user that high risk costs more usage.
+4. **Tasks**, in dependency order. Each task has: `id` (e.g. `T1`; letters, digits, `.`, `_`, `-`, no `--`), title, scope, files touched, `depends_on`, the requirement IDs it covers, `risk` (`trivial | routine | high`, with one line why), whether it is performance-sensitive (`performance: true` adds a Performance reviewer to its panel), and a **test spec**: unit and acceptance tests, each mapped to requirement IDs, with the exact interfaces (module paths, function signatures, CLI flags) the tests call, so tests written before the code compile. Panel size follows risk: trivial one reviewer, routine requirements & logic + tests & CI, high the full panel. Tell the user that high risk costs more usage.
 5. **Integration test spec**: run-level tests that exercise the requirements end to end after every task merges.
 
 **A requirement with no test blocks approval.** Check that every R-id appears in some task's requirements and in some test, before moving on.
@@ -42,7 +42,7 @@ Write `$RUN/plan.md` section by section. Show each section and get the user's OK
 
 1. `"$LEMMA" discover > "$RUN/discovered.json"`. Show which CLIs are installed and signed in. If none besides yours is signed in, tell the user Lemma needs at least one other CLI (the run would be degraded to a single family otherwise).
 2. Identify yourself (the lead) in that output: your CLI, the model you are running as, its family; pick your effort (normally `high`). Lead slot: `{"cli", "model", "effort", "family"}`.
-3. `"$LEMMA" scores --need <model base names from discover>`. It refreshes the LiveBench snapshot by itself when it is stale or a model is unscored. Note `release`, `origin` and `fetched` for the approval.
+3. `"$LEMMA" scores --need <model base names from discover>`. It refreshes the LiveBench snapshot by itself when it is stale or a model is unscored, and prints only `release`, `origin` and `fetched`: note them for the approval. Ranking is done by `lineup`, not by you.
 4. Write `$RUN/draft.json`:
    ```json
    {"schema": 1, "run_id": "<RUN_ID>", "repo": "<REPO absolute>", "base_branch": "<branch>",
@@ -64,9 +64,9 @@ Write `$RUN/plan.md` section by section. Show each section and get the user's OK
 
 ## 4. Plan review (goldfish)
 
-1. Write `$RUN/plan-review-slots.json`: for each plan persona `zoom_out`, `comprehension`, `readiness`, an ordered list of slots (strongest first, effort `high`) from discovered models **not of your family**, spread across families where possible. Use only models from signed-in CLIs.
+1. Write `$RUN/plan-review-slots.json` from the ranked reviewer slots `lineup` wrote into `$RUN/run.json`: gather every task's `lineup.<task>.reviewers.<persona>` lists in order, drop slots of your family and duplicates (same cli + model), and give each plan persona `zoom_out`, `comprehension`, `readiness` that ordered list, starting each persona at a different family where possible. If nothing is left, use `lineup._final.test_writer` (never your family). Do not rank models yourself.
 2. `"$LEMMA" review-plan --plan "$RUN/plan.md" --repo "$REPO" --lead-family <your family> --slots "$RUN/plan-review-slots.json" --out "$RUN/plan-review"`
-   - stdout: per persona `slot`, `verdict` (`APPROVE`, `CHANGES` or null) and `report` path, plus `summary`. Exit 1 means at least one persona gave no verdict; exit 2 bad input.
+   - stdout: `personas` maps each persona to `slot`, `verdict` (`APPROVE`, `CHANGES` or null) and `report` (path); `summary` is the path of `summary.md`. Exit 1 means at least one persona gave no verdict; exit 2 bad input.
 3. Read every report. Also check the plan yourself against `brief.md` and this conversation (only you hold both).
 4. Present findings grouped by persona, with your recommendation for each. The user decides. Apply the agreed changes to `plan.md` and `draft.json`, then re-run `lineup`. Offer another review round if the changes were substantial.
 
