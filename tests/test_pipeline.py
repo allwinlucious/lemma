@@ -1,5 +1,8 @@
 import json
 import os
+from pathlib import Path
+
+import pytest
 
 from lemma import gitops
 from lemma.pipeline import TaskPipeline, paths, task_branch, task_wt
@@ -506,5 +509,77 @@ def test_checks_get_env_without_secrets_and_worktree_tmpdir(make_manifest, repo,
     env = json.loads(dump.read_text())
     assert "GITHUB_TOKEN" not in env and "MY_API_KEY" not in env
     assert env["LEMMA_PLAIN_VAR"] == "kept"
-    assert env["TMPDIR"] == str(task_wt(r.m, "T1") / ".lemma-tmp")
+    assert Path(env["TMPDIR"]).parent == task_wt(r.m, "T1") / ".lemma-tmp"
     assert ".lemma-tmp/" not in "\n".join(r.run_files())
+
+
+@pytest.fixture
+def check_pipeline(make_manifest, repo, tmp_path):
+    manifest = make_manifest(repo=str(repo))
+    store = StateStore(tmp_path / "run")
+    store.init(manifest, "hash")
+    return TaskPipeline(manifest, store, Supervisor(), store.run_dir)
+
+
+def test_checks_fresh_tmpdir_removed(check_pipeline, repo):
+    """R3: Checks in a batch share a private directory, including on a failed batch."""
+    root = repo / ".lemma-tmp"
+    root.mkdir()
+    keep = root / "existing"
+    keep.touch()
+    dirs = []
+    for status in (0, 1):
+        check_pipeline.m["checks"] = [
+            {"name": "create", "cmd": 'test "$(stat -c %a "$TMPDIR")" = 700 && touch "$TMPDIR/first"'},
+            {"name": "observe", "cmd": 'test -f "$TMPDIR/first" && echo "$TMPDIR" > observed'},
+            {"name": "result", "cmd": "exit %d" % status},
+        ]
+        ok, message = check_pipeline._checks(repo)
+        assert ok == (status == 0), message
+        batch = Path((repo / "observed").read_text().strip())
+        assert batch.parent == root and batch.name.startswith("check-")
+        assert not batch.exists()
+        assert keep.is_file()
+        dirs.append(batch)
+        (repo / "observed").unlink()
+    assert dirs[0] != dirs[1]
+
+
+def test_checks_refuse_symlinked_lemma_tmp(check_pipeline, repo, tmp_path):
+    """R3: Reject a symlink before starting a check."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo / ".lemma-tmp").symlink_to(outside, target_is_directory=True)
+    check_pipeline.m["checks"] = [{"name": "probe", "cmd": "touch check-ran"}]
+    ok, message = check_pipeline._checks(repo)
+    assert not ok and ".lemma-tmp" in message
+    assert not (repo / "check-ran").exists()
+    assert list(outside.iterdir()) == []
+
+
+def test_checks_refuse_regular_file_lemma_tmp(check_pipeline, repo):
+    """R3: A regular file cannot serve as the temporary directory root."""
+    (repo / ".lemma-tmp").touch()
+    check_pipeline.m["checks"] = [{"name": "probe", "cmd": "touch check-ran"}]
+    ok, message = check_pipeline._checks(repo)
+    assert not ok and ".lemma-tmp" in message
+    assert not (repo / "check-ran").exists()
+
+
+def test_checks_log_cleanup_failure(check_pipeline, repo, monkeypatch, caplog, capsys):
+    """R3: A failed directory removal leaves a log identifying the batch."""
+    caplog.set_level("DEBUG")
+    check_pipeline.m["checks"] = [{"name": "observe", "cmd": 'echo "$TMPDIR" > observed'}]
+    real_rmdir = os.rmdir
+
+    def fail_batch_removal(path, *args, **kwargs):
+        if Path(path).name.startswith("check-"):
+            raise PermissionError("simulated cleanup failure")
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", fail_batch_removal)
+    check_pipeline._checks(repo)
+    batch = (repo / "observed").read_text().strip()
+    events = [event["message"] for event in check_pipeline.store.load()["events"]]
+    out, err = capsys.readouterr()
+    assert batch in "\n".join(events + [caplog.text, out, err])
