@@ -240,6 +240,8 @@ def test_final_merge_conflict_leaves_run_branch(make_manifest, repo, fake_path, 
         git(repo, "worktree", "remove", str(tmp))
         return ok
     s.sched.final_gate = gate_then_move_main
+    # base moving is caught before merging; pretend it raced past that check
+    monkeypatch.setattr(gitops, "is_ancestor", lambda *a: True)
     assert s.sched.run() == "complete"
     st = s.state()
     assert st["final"]["merge"] == "left"
@@ -268,3 +270,57 @@ def test_base_worktree_add_failure_leaves_run_branch(make_manifest, repo, fake_p
     assert st["intent"] is None
     assert gitops.head(repo, "main") == main_before
     assert s.branch_exists(s.run_branch)
+
+
+def _commit_on_main(repo, path, text):
+    tmp = repo.parent / "mainwt"
+    git(repo, "worktree", "add", "-q", str(tmp), "main")
+    (tmp / path).write_text(text)
+    git(tmp, "add", "-A")
+    git(tmp, "commit", "-q", "-m", "user change")
+    git(repo, "worktree", "remove", str(tmp))
+
+
+def test_base_moved_before_final_merge_is_left_for_reverify(make_manifest, repo, fake_path,
+                                                            monkeypatch):
+    git(repo, "checkout", "-q", "-b", "other")
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [final_tw()])
+    gate = s.sched.final_gate
+
+    def gate_then_move_main():
+        ok = gate()
+        _commit_on_main(repo, "unrelated.txt", "user\n")  # merges cleanly, but unverified
+        return ok
+    s.sched.final_gate = gate_then_move_main
+    assert s.sched.run() == "complete"
+    st = s.state()
+    assert st["final"]["merge"] == "left"
+    assert st["final"]["merge_reason"] == "base moved; re-verify"
+    assert st["final"]["merge_command"] == "git merge --no-ff %s" % s.run_branch
+    assert st["intent"] is None
+    assert s.show("main", "fT1.txt") == ""  # not merged
+    assert s.branch_exists(s.run_branch)
+
+
+def test_final_gate_fails_when_test_writer_modifies_existing_files(make_manifest, repo,
+                                                                   fake_path, monkeypatch):
+    git(repo, "checkout", "-q", "-b", "other")
+    sneaky = {"cli": "codex", "write": {"tests/integration.sh": "exit 0\n", "fT1.txt": "ok\n\n"},
+              "delete": ["a.txt"], "stdout": "integration"}
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [sneaky])
+    main_before = gitops.head(repo, "main")
+    assert s.sched.run() == "failed"
+    assert s.state()["final"]["state"] == "failed"
+    report = (s.run_dir / "final-gate.txt").read_text()
+    assert "M\tfT1.txt" in report and "D\ta.txt" in report
+    assert "A\ttests/integration.sh" in report
+    assert gitops.head(repo, "main") == main_before
+
+
+def test_final_gate_report_lists_added_files(make_manifest, repo, fake_path, monkeypatch):
+    git(repo, "checkout", "-q", "-b", "other")
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [final_tw()])
+    assert s.sched.run() == "complete"
+    report = (s.run_dir / "final-gate.txt").read_text()
+    assert "A\ttests/integration.sh" in report
+    assert "all checks passed" in report

@@ -103,6 +103,7 @@ class Scheduler:
                         integration_test_spec=self.m.get("integration_test_spec", ""),
                         requirements=reqs, tasks=tasks)
         self._set_final(state="running")
+        before = gitops.head(self.run_wt, "HEAD")
         try:
             self.pipe.call_slot(FINAL, "test_writer", None, self.m["lineup"][FINAL]["test_writer"],
                                 self.run_wt, prompt, self.m["lead"]["family"])
@@ -120,8 +121,18 @@ class Scheduler:
             self._set_final(state="failed")
             self.store.log(FINAL, "final gate failed: no integration tests written")
             return False
+        status = gitops.git(self.run_wt, "diff", "--name-status", "%s..HEAD" % before)
+        changed = "files changed by the integration test-writer:\n%s\n\n" % (status or "(none)")
+        touched = [l for l in status.splitlines() if l and not l.startswith("A")]
+        if touched:  # only new test files are allowed: edits to existing ones go unreviewed
+            report.write_text(changed + "existing files modified or deleted (not allowed):\n%s\n"
+                              % "\n".join(touched), encoding="utf-8")
+            self._set_final(state="failed")
+            self.store.log(FINAL, "final gate failed: test-writer changed existing files")
+            return False
         green, output = self.pipe._checks(self.run_wt)
-        report.write_text((output if not green else "all checks passed") + "\n", encoding="utf-8")
+        report.write_text(changed + (output if not green else "all checks passed") + "\n",
+                          encoding="utf-8")
         self._set_final(state="passed" if green else "failed")
         self.store.log(FINAL, "final gate %s" % ("passed" if green else "failed"))
         return green
@@ -138,6 +149,8 @@ class Scheduler:
         gitops.remove_worktree(self.repo, self.base_wt)  # our own leftover holds base otherwise
         if base in gitops.checked_out_branches(self.repo):
             return self._leave(command, "base checked out")
+        if not gitops.is_ancestor(self.repo, gitops.head(self.repo, base), self.run_branch):
+            return self._leave(command, "base moved; re-verify")  # the gate never saw it
         self.store.record_intent("merge_final", base=base,
                                  expected=gitops.head(self.repo, base),
                                  run_head=gitops.head(self.repo, self.run_branch))
