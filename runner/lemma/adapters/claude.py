@@ -18,7 +18,9 @@ from __future__ import annotations
 # still let Write create a file outside the worktree. So edit roles also pass --restricted,
 # which confines the file tools to the working directory and drops Bash unless --tools
 # names it (hence --tools with the full edit set). Read-only roles skip --restricted: they
-# have no write tools and must read diffs/files outside cwd by absolute path.
+# have no write tools and must read diffs/files outside cwd by absolute path; the smoke showed
+# Read outside cwd is a permission prompt (so denied under prompts none) unless
+# --allowedTools names the read tools, so read-only roles allow them explicitly.
 #
 # Every role (flags checked in `claude --help` 2.1.337 and the binary):
 #   --setting-sources ""     load no user/project/local settings files (the parser maps "" to
@@ -34,7 +36,8 @@ from pathlib import Path
 from lemma.adapters.base import ROLE_READ_ONLY, Adapter
 
 NO_WEB = ["WebFetch", "WebSearch"]
-EDIT_TOOLS = "Read,Grep,Glob,Edit,Write,Bash"
+READ_TOOLS = "Read,Grep,Glob"
+EDIT_TOOLS = READ_TOOLS + ",Edit,Write,Bash"
 EDIT_DENY = ["Bash(git push:*)", "Bash(git remote:*)"] + NO_WEB
 SANDBOX = {"sandbox": {
     "enabled": True,
@@ -59,7 +62,8 @@ class ClaudeAdapter(Adapter):
              "--output-format", "text", "--setting-sources", "", "--strict-mcp-config",
              "--permission-prompts", "none"]
         if role in ROLE_READ_ONLY:
-            a += ["--tools", "Read,Grep,Glob", "--disallowedTools", ",".join(NO_WEB)]
+            a += ["--tools", READ_TOOLS, "--allowedTools", READ_TOOLS,
+                  "--disallowedTools", ",".join(NO_WEB)]
         else:
             a += ["--restricted", "--tools", EDIT_TOOLS,
                   "--settings", json.dumps(SANDBOX),

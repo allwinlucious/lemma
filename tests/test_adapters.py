@@ -99,7 +99,9 @@ def test_claude_read_only_role_no_web():
         a, _ = _argv("claude", role)
         assert a[a.index("--tools") + 1] == "Read,Grep,Glob"
         assert set(a[a.index("--disallowedTools") + 1].split(",")) == {"WebFetch", "WebSearch"}
-        assert "--permission-mode" not in a and "--allowedTools" not in a
+        assert "--permission-mode" not in a
+        # host smoke (2.1.337): Read outside cwd (the diff) prompts, so denied, unless allowed
+        assert a[a.index("--allowedTools") + 1] == "Read,Grep,Glob"
         assert "--restricted" not in a  # would confine reads to cwd (diffs live outside)
 
 
