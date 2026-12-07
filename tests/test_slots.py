@@ -66,3 +66,43 @@ def test_distant_reset_skips_cli_for_rest_of_run(slot_run):
     assert call("T2", [dict(codex, model="gpt-b"), claude]) == claude
     assert [json.loads(row)["cli"] for row in log.read_text().splitlines()] == [
         "codex", "claude", "claude"]
+
+
+def test_reset_in_codex_output_file_skips_other_models(slot_run, tmp_path):
+    reset = (datetime.now() + timedelta(hours=12)).strftime("%I:%M %p")
+    message = "You've hit your usage limit. Try again at %s." % reset
+    codex = {"cli": "codex", "model": "gpt-a", "effort": "high", "family": "gpt"}
+    claude = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
+    call, log, store = slot_run([{"cli": "codex", "exit": 1, "stdout": message},
+                                 {"cli": "claude", "stdout": "ok"}], "file-reset")
+    assert call("T1", [codex, dict(codex, model="gpt-b"), claude]) == claude
+    assert [json.loads(row)["cli"] for row in log.read_text().splitlines()] == ["codex", "claude"]
+    swap, = store.load()["tasks"]["T1"]["swaps"]
+    assert swap["reason"] == "rate_limited"
+    name, = swap["logs"]
+    assert message in (tmp_path / "file-reset" / "tasks" / "T1" / name).read_text()
+
+
+def test_missing_cli_falls_back_once_and_records_error(slot_run, tmp_path, monkeypatch):
+    codex = {"cli": "codex", "model": "gpt-a", "effort": "high", "family": "gpt"}
+    claude = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
+    call, _, store = slot_run([{"cli": "claude", "stdout": "ok"}], "missing-cli")
+    attempted = []
+    run = Supervisor.run
+
+    def missing_codex(self, argv, *args, **kwargs):
+        attempted.append(argv[0])
+        if argv[0] == "codex":
+            raise FileNotFoundError("codex executable missing")
+        return run(self, argv, *args, **kwargs)
+
+    monkeypatch.setattr(Supervisor, "run", missing_codex)
+    assert call("T1", [codex, claude]) == claude
+    assert attempted == ["codex", "claude"]
+    state = store.load()
+    swap, = state["tasks"]["T1"]["swaps"]
+    assert (swap["from"], swap["to"], swap["reason"]) == (codex, claude, "not started")
+    name, = swap["logs"]
+    assert "stderr:\ncodex executable missing" in (
+        tmp_path / "missing-cli" / "tasks" / "T1" / name).read_text()
+    assert any(name in event["message"] for event in state["events"])

@@ -477,3 +477,19 @@ def test_claude_requires_credits_unavailable():
 def test_successful_report_quoting_credit_message_is_ok():
     # R15
     assert classify_status(R(0, "I documented this error:\n" + CLAUDE_CREDITS)) == RunStatus.OK
+
+
+@pytest.mark.parametrize("message", ["Error: insufficient_quota", "Model requires usage credits"])
+def test_credit_failure_on_stderr_marks_model_unavailable(message):
+    assert classify_status(R(1, err=message)) == RunStatus.UNAVAILABLE
+
+
+@pytest.mark.parametrize(("stdout", "output", "status"), [
+    ("progress", "insufficient_quota", RunStatus.UNAVAILABLE),
+    ("progress", "429 too many requests", RunStatus.RATE_LIMITED),
+    ("progress", "Please run /login", RunStatus.AUTH_ERROR),
+    ("Please run /login", "closing", RunStatus.AUTH_ERROR),
+    ("progress", 'AssertionError: expected "Please sign in"', RunStatus.ERROR),
+])
+def test_failure_diagnostics_use_stdout_and_output_file(stdout, output, status):
+    assert classify_status(R(1, stdout), output) == status

@@ -68,3 +68,11 @@ def test_gemini_bare_and_variants():
         assert classify(base, table) == ("gemini", "strong")
         assert classify(base + "-high", table) == ("gemini", "strong")
         assert classify(base + "ate", table) == ("gemini", "mid")
+
+
+def test_gemini_tier_survives_effort_stripping_across_versions():
+    table = load_families()
+    for base in ("gemini-4.5-neon", "gemini-5-argon", "gemini-pro-orchestrator-carbon",
+                 "gemini-pro-orchestrator-neon"):
+        assert classify(base, table) == classify(base + "-high", table) == ("gemini", "strong")
+        assert classify(base + "ate", table) == ("gemini", "mid")

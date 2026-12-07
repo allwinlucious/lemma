@@ -40,7 +40,7 @@
     "tier": "fast"
   },
   {
-    "pattern": "gemini-4-argon",
+    "pattern": "gemini-*-argon",
     "family": "gemini",
     "tier": "strong"
   },
@@ -50,17 +50,7 @@
     "tier": "strong"
   },
   {
-    "pattern": "gemini-pro-orchestrator-argon",
-    "family": "gemini",
-    "tier": "strong"
-  },
-  {
-    "pattern": "gemini-pro-orchestrator-neon",
-    "family": "gemini",
-    "tier": "strong"
-  },
-  {
-    "pattern": "gemini-4-neon",
+    "pattern": "gemini-*-neon",
     "family": "gemini",
     "tier": "strong"
   },
@@ -70,7 +60,7 @@
     "tier": "strong"
   },
   {
-    "pattern": "gemini-4-carbon",
+    "pattern": "gemini-*-carbon",
     "family": "gemini",
     "tier": "strong"
   },
@@ -80,7 +70,7 @@
     "tier": "strong"
   },
   {
-    "pattern": "gemini-4-hydrogen",
+    "pattern": "gemini-*-hydrogen",
     "family": "gemini",
     "tier": "mid"
   },

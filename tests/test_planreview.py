@@ -111,3 +111,20 @@ def test_summary_skipped_when_all_excluded(tmp_path, repo, fake_path, monkeypatc
     out = tmp_path / "out"
     review_plan(plan, repo, "claude", {p: [CLAUDE] for p in PERSONAS}, Supervisor(), out)
     assert "skipped: every slot excluded" in (out / "summary.md").read_text().lower()
+
+
+def test_plan_personas_share_credit_refusal_and_keep_output_file(tmp_path, repo, fake_path,
+                                                                monkeypatch):
+    message = "Model requires usage credits."
+    plan, log = setup(tmp_path, repo, fake_path, monkeypatch, [{"cli": "codex", "stdout": message}])
+    out = tmp_path / "out"
+    results = review_plan(plan, repo, "claude", {p: [CODEX] for p in PERSONAS}, Supervisor(), out)
+
+    assert len(rows(log)) == 1
+    summary = (out / "summary.md").read_text()
+    for persona in PERSONAS:
+        assert "| %s | - | - | - | failed: unavailable |" % persona in summary
+        assert results[persona]["report"].read_text().strip() == "failed: unavailable"
+    name = "plan_reviewer-zoom_out-1.log"
+    assert name in summary
+    assert "stdout:\n" + message in (out / name).read_text()

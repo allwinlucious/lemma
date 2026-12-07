@@ -24,3 +24,7 @@ def test_failure_log_keeps_readable_utf8_without_overwriting(tmp_path):
     assert previous.read_text(encoding="utf-8") == "first failure"
     assert (tmp_path / name).read_text(encoding="utf-8") == (
         "stdout:\n" + "€" * (65536 // 3) + "\nstderr:\nretry failed\n")
+
+
+def test_reset_in_current_minute_does_not_wrap_to_tomorrow():
+    assert not distant_reset("Try again at 11:55 PM.", 1, datetime(2026, 12, 7, 23, 55, 30, 500000))

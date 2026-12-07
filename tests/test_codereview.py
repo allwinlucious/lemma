@@ -104,3 +104,15 @@ def test_review_branch_read_scope(tmp_path, repo, fake_path, monkeypatch):
         else:  # a dir holding only diff.patch, not the other personas' reports
             assert len(add) == 1 and os.listdir(add[0]) == ["diff.patch"]
             assert add[0] in r["stdin"]
+
+
+def test_branch_personas_share_unavailable_model(tmp_path, repo, fake_path, monkeypatch):
+    branch(repo)
+    denied = {"cli": "claude", "exit": 1, "stderr": "Error: insufficient_quota"}
+    results, out, log = run(tmp_path, repo, fake_path, monkeypatch, [denied], "routine")
+
+    assert len(log) == 1
+    summary = (out / "summary.md").read_text()
+    for persona in ("requirements_logic", "tests_ci"):
+        assert "| %s | - | - | - | failed: unavailable |" % persona in summary
+        assert results[persona]["report"].read_text().strip() == "failed: unavailable"

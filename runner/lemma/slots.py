@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Callable, Collection, List, Optional, Sequence, Tuple
 
 from .adapters import get_adapter
-from .adapters.base import RunResult, RunStatus, write_failure_log
+from .adapters.base import RunResult, RunStatus, diagnostic_stdout, write_failure_log
 from .families import independent
 
 RETRY_SAME = (RunStatus.RATE_LIMITED, RunStatus.TIMEOUT)  # retried after backoff_s
@@ -90,7 +90,7 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
             else:
                 if res.status == RunStatus.OK:
                     return res, slot
-                reason, stdout, stderr = res.status.value, res.raw.stdout, res.raw.stderr
+                reason, stdout, stderr = res.status.value, res.raw.stdout or res.output, res.raw.stderr
             failed = {"role": role, "persona": persona, "from": slot, "reason": reason}
             if log_dir is not None:
                 stem = role if persona is None else "%s-%s" % (role, persona)
@@ -105,7 +105,8 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
                 say("%s: %s unavailable for this run" % (key, slot_name(slot)))
                 break
             if res.status == RunStatus.RATE_LIMITED and distant_reset(
-                    stderr + "\n" + stdout, timeout_s, datetime.now()):
+                    stderr + "\n" + diagnostic_stdout(res.raw.stdout, res.output),
+                    timeout_s, datetime.now()):
                 unavailable.add(cli)
                 say("%s: %s unavailable for this run (distant reset)" % (key, slot["cli"]))
                 break

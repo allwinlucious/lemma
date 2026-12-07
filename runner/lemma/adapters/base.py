@@ -85,6 +85,13 @@ _AUTH_STDOUT = re.compile(r"^(?:please sign in|not logged in|invalid api key|ple
                           re.I | re.M)
 
 
+def diagnostic_stdout(stdout: str, output: str) -> str:
+    # Codex can write its final message to a file alongside ordinary process output.
+    if stdout and output and stdout != output:
+        return stdout + "\n" + output
+    return stdout or output
+
+
 def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
     if result.timed_out:
         return RunStatus.TIMEOUT
@@ -93,12 +100,13 @@ def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
         if _CREDIT_NOTICE.fullmatch(text.strip()):
             return RunStatus.UNAVAILABLE
         return RunStatus.OK
-    blob = "%s\n%s" % (result.stderr, result.stdout)
+    stdout = diagnostic_stdout(result.stdout, text)
+    blob = "%s\n%s" % (result.stderr, stdout)
     if _CREDITS.search(blob):
         return RunStatus.UNAVAILABLE
     if _RATE.search(blob):
         return RunStatus.RATE_LIMITED
-    if _AUTH.search(result.stderr) or _AUTH_STDOUT.search(result.stdout):
+    if _AUTH.search(result.stderr) or _AUTH_STDOUT.search(stdout):
         return RunStatus.AUTH_ERROR
     return RunStatus.ERROR
 
