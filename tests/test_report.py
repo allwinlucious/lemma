@@ -74,3 +74,25 @@ def test_report_tests_passing_before_implementation_is_unproven(make_manifest, t
     text = write_report(m, st, tmp_path).read_text()
     assert rows(text, "R1")[0].endswith("| unproven (tests passed before implementation) |")
     assert rows(text, "R2")[0].endswith("| proven |")
+
+
+def test_report_lists_swaps_and_degraded(make_manifest, tmp_path):
+    m = two_tasks(make_manifest)
+    st = state()
+    st["tasks"]["T1"]["swaps"] = [{"role": "reviewer", "persona": "requirements_logic",
+                                   "from": CODEX, "to": CLAUDE, "reason": "rate_limited"}]
+    st["final"]["swaps"] = [{"role": "test_writer", "persona": None, "from": AGY, "to": CODEX,
+                             "reason": "error"}]
+    text = write_report(m, st, tmp_path).read_text()
+    assert "## Swaps" in text
+    assert "| Task | Role | From | To | Reason |" in text
+    assert ("| T1 | reviewer:requirements_logic | codex/gpt-6.2-astra | claude/opus "
+            "| rate_limited |") in text
+    assert "| final | test_writer | agy/gemini-3 | codex/gpt-6.2-astra | error |" in text
+    assert "single family" not in text
+    m["degraded"] = True
+    text = write_report(m, state(), tmp_path).read_text()
+    deg = text.split("## Degraded", 1)[1].split("##", 1)[0]
+    assert "single family" in deg
+    swaps = text.split("## Swaps", 1)[1].split("##", 1)[0]
+    assert "None." in swaps

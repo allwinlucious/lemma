@@ -324,3 +324,15 @@ def test_final_gate_report_lists_added_files(make_manifest, repo, fake_path, mon
     report = (s.run_dir / "final-gate.txt").read_text()
     assert "A\ttests/integration.sh" in report
     assert "all checks passed" in report
+
+
+def test_final_gate_writer_error_resets_run_worktree(make_manifest, repo, fake_path,
+                                                     monkeypatch):
+    git(repo, "checkout", "-q", "-b", "other")
+    partial = {"cli": "codex", "exit": 1, "stderr": "boom", "write": {"junk.txt": "half\n"}}
+    s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [partial, final_tw()])
+    assert s.sched.run() == "complete"
+    assert s.show("main", "tests/integration.sh") == "exit 0"
+    assert s.show("main", "junk.txt") == ""  # the failed attempt's edits never committed
+    report = (s.run_dir / "final-gate.txt").read_text()
+    assert "junk.txt" not in report

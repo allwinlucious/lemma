@@ -67,8 +67,9 @@ class TaskPipeline:
         author_family: a family, or a collection of families, that must not be used.
         RATE_LIMITED/TIMEOUT retry the same slot once after backoff_s, ERROR retries it
         once at once; a second failure, AUTH_ERROR or a CLI that cannot start moves on.
-        In the task worktree an edit role's retry or fallback starts from the commit seen
-        before the call, so a failed attempt's partial edits never reach a commit.
+        In the task worktree (or the run worktree, for the final gate) an edit role's retry
+        or fallback starts from the commit seen before the call, so a failed attempt's
+        partial edits never reach a commit.
         Every move to a fallback slot is appended to the task state as `swaps`.
         """
         key = role if persona is None else "%s:%s" % (role, persona)
@@ -79,7 +80,7 @@ class TaskPipeline:
         else:
             excluded = set(author_family)
         before_retry = None
-        if role in EDIT_ROLES and Path(cwd) == task_wt(self.m, task_id):
+        if role in EDIT_ROLES and Path(cwd) in (task_wt(self.m, task_id), self.run_wt):
             reset_to = gitops.head(cwd, "HEAD")
 
             def before_retry():
