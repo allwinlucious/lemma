@@ -455,7 +455,8 @@ def test_fallback_swaps_recorded_in_task_state(make_manifest, repo, fake_path, m
             [tw(), limited, limited, build(), review("APPROVE")], lineup={"builder": [a, b]})
     assert r.execute() == "merged"
     assert r.task()["swaps"] == [{"role": "builder", "persona": None, "from": a, "to": b,
-                                  "reason": "rate_limited"}]
+                                  "reason": "rate_limited",
+                                  "logs": ["builder-1.log", "builder-2.log"]}]
 
 
 def test_reviewer_may_read_only_the_task_dir_holding_the_diff(make_manifest, repo, fake_path,
