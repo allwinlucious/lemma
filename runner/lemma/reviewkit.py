@@ -5,7 +5,7 @@ import contextlib
 import datetime
 import os
 from pathlib import Path
-from typing import Dict, Iterator, List, Sequence
+from typing import Dict, Iterator, List, Optional, Sequence
 
 from . import NAME, gitops
 from .slots import SlotsExhausted, call_with_fallback, slot_name
@@ -31,34 +31,32 @@ def temp_worktree(repo: Path, prefix: str, ref: str) -> Iterator[Path]:
 def run_persona(sup, role: str, persona: str, slots: List[dict], cwd: Path, prompt: str,
                 timeout_s: int, excluded: List[str], out_dir: Path, notes: List[str],
                 backoff_s: float = 30.0, verdict_retries: int = 1,
-                read_dirs: Sequence[Path] = ()) -> dict:
+                read_dirs: Sequence[Path] = (), unavailable: Optional[set] = None) -> dict:
     """One reviewer through the slot fallback; an answer without a verdict line is asked
     again up to verdict_retries times. Writes out_dir/<persona>.md from the last attempt."""
     def record(ev: dict) -> None:
         notes.append("%s: %s -> %s (%s)" % (persona, slot_name(ev["from"]),
                                             slot_name(ev["to"]), ev["reason"]))
 
-    def skip(slot: dict, family: str) -> None:
-        notes.append("%s: skipped %s (family %s excluded)" % (persona, slot_name(slot), family))
-
     report = Path(out_dir) / ("%s.md" % persona)
     slot, verdict, output = None, None, ""
+    outcome = None
     try:
         for _ in range(1 + int(verdict_retries)):
             res, slot = call_with_fallback(sup, role, persona, slots, cwd, prompt, timeout_s,
-                                           excluded, backoff_s, record=record, skip=skip,
-                                           read_dirs=read_dirs)
+                                           excluded, backoff_s, record=record, log=notes.append,
+                                           read_dirs=read_dirs, unavailable=unavailable,
+                                           log_dir=out_dir)
             output = res.output
             verdict = parse_verdict(output)
             if verdict is not None:
                 break
-            skip = None  # note family skips once
-    except SlotsExhausted:
-        notes.append("%s: no independent model available" % persona)
+    except SlotsExhausted as exc:
+        outcome = "failed: " + exc.reason if exc.reason else "skipped: every slot excluded"
         if slot is None:
-            output = "(no independent model available)\n"
+            output = outcome + "\n"
     report.write_text(output, encoding="utf-8")
-    return {"slot": slot, "verdict": verdict, "report": report}
+    return {"slot": slot, "verdict": verdict, "report": report, "outcome": outcome}
 
 
 def write_summary(out_dir: Path, title: str, results: Dict[str, dict], notes: List[str]) -> Path:
@@ -68,7 +66,7 @@ def write_summary(out_dir: Path, title: str, results: Dict[str, dict], notes: Li
         s = r["slot"] or {}
         lines.append("| %s | %s | %s | %s | %s |" % (
             persona, s.get("cli", "-"), s.get("model", "-"), s.get("effort", "-"),
-            r["verdict"] or "none"))
+            r["verdict"] or r.get("outcome") or "none"))
     if notes:
         lines += ["", "## Notes", ""] + ["- %s" % n for n in notes]
     path = Path(out_dir) / "summary.md"

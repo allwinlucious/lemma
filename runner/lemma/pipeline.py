@@ -54,6 +54,7 @@ class TaskPipeline:
         self.sup = sup
         self.run_dir = Path(run_dir)
         self.backoff_s = backoff_s
+        self.unavailable = set()
         self.limits = limits(manifest)
         self.timeout = int(self.limits["goldfish_timeout_s"])
         p = paths(manifest)
@@ -107,7 +108,9 @@ class TaskPipeline:
         res, slot = call_with_fallback(self.sup, role, persona, slots, cwd, prompt, self.timeout,
                                        excluded, self.backoff_s, record=record,
                                        log=lambda m: self.store.log(task_id, m),
-                                       before_retry=before_retry, read_dirs=read_dirs)
+                                       before_retry=before_retry, read_dirs=read_dirs,
+                                       unavailable=self.unavailable,
+                                       log_dir=self.run_dir / "tasks" / task_id)
         st = self.store.load()
         e = entry(st)
         e["slots"] = dict(e.get("slots") or {}, **{key: slot})

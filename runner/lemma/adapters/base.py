@@ -24,6 +24,7 @@ class RunStatus(str, Enum):
     OK = "ok"
     AUTH_ERROR = "auth_error"
     RATE_LIMITED = "rate_limited"
+    UNAVAILABLE = "unavailable"
     TIMEOUT = "timeout"
     ERROR = "error"
 
@@ -54,13 +55,34 @@ class RunResult:
     raw: Result
 
 
-_RATE = re.compile(r"rate.?limit|429|quota", re.I)
-_AUTH = re.compile(r"please sign in|not logged in|invalid api key|401 unauthorized"
+def write_failure_log(directory: Path, stem: str, stdout: str, stderr: str) -> str:
+    directory.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while True:
+        path = directory / ("%s-%d.log" % (stem, n))
+        try:
+            stream = path.open("x", encoding="utf-8")
+            break
+        except FileExistsError:
+            n += 1
+    with stream:
+        for label, data in (("stdout", stdout), ("stderr", stderr)):
+            tail = data[-65536:].encode("utf-8")[-65536:]
+            stream.write("%s:\n%s\n" % (label, tail.decode("utf-8", errors="ignore")))
+    return path.name
+
+
+_RATE = re.compile(r"rate.?limit|429|quota|hit your usage limit", re.I)
+_CREDITS = re.compile(r"requires usage credits|insufficient_quota", re.I)
+_CREDIT_NOTICE = re.compile(
+    r"[\w.-]+(?: [\w.-]+)* requires usage credits\."
+    r"(?: Switch to another model, or manage usage credits at \S+, to continue\.)?", re.I)
+_AUTH = re.compile(r"please run /login|please sign in|not logged in|invalid api key|401 unauthorized"
                    r"|authentication (failed|required)|unauthori[sz]ed", re.I)
 # stdout also carries project output (test runs, logs): only the CLIs' own sign-in messages
 # count there; generic words like "401 Unauthorized" count on stderr only.
-_AUTH_STDOUT = re.compile(r"please sign in|not logged in|invalid api key|please run /login",
-                          re.I)
+_AUTH_STDOUT = re.compile(r"^(?:please sign in|not logged in|invalid api key|please run /login)\b",
+                          re.I | re.M)
 
 
 def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
@@ -68,8 +90,12 @@ def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
         return RunStatus.TIMEOUT
     text = output if output is not None else result.stdout
     if result.exit_code == 0 and text.strip():
+        if _CREDIT_NOTICE.fullmatch(text.strip()):
+            return RunStatus.UNAVAILABLE
         return RunStatus.OK
     blob = "%s\n%s" % (result.stderr, result.stdout)
+    if _CREDITS.search(blob):
+        return RunStatus.UNAVAILABLE
     if _RATE.search(blob):
         return RunStatus.RATE_LIMITED
     if _AUTH.search(result.stderr) or _AUTH_STDOUT.search(result.stdout):

@@ -36,14 +36,7 @@ class AgyAdapter(Adapter):
                 "network_off": False, "per_run_grants": True}
 
     def argv(self, role, slot, cwd, prompt, out_file, timeout_s, read_dirs=()):
-        # discovery stores bare ids (gemini-4-neon) with the listed effort suffixes in
-        # efforts (the lineup slot carries them): append -<effort> when that combination was
-        # listed, else run the bare id; an id that already has a suffix gets it swapped.
-        model = slot["model"]
-        if _SUFFIX.search(model):
-            model = _SUFFIX.sub("-" + slot["effort"], model)
-        elif slot["effort"] in (slot.get("efforts") or ()):
-            model = "%s-%s" % (model, slot["effort"])
+        model = "%s-%s" % (_SUFFIX.sub("", slot["model"]), slot["effort"])
         read_only = role in ROLE_READ_ONLY
         # read-only: cwd plus a read_file(<dir>) grant per read_dirs entry (blind: cwd only)
         dirs = [] if role == "blind_reviewer" or not read_only else read_dirs
