@@ -3,8 +3,8 @@
 Nothing may outlive the session that started the runner, so:
 - each child gets `start_new_session=True` (own process group, killed with killpg);
 - `install()` turns SIGTERM/SIGHUP/SIGINT into kill_all() + exit 143;
-- a daemon thread polls getppid() (portable; macOS has no PR_SET_PDEATHSIG)
-  and does the same when the parent is gone.
+- a daemon thread polls (portable; macOS has no PR_SET_PDEATHSIG) and does the same
+  when the watched PID (parent_pid, any ancestor) is gone or our own parent changes.
 """
 from __future__ import annotations
 
@@ -37,6 +37,16 @@ def _group_alive(pgid: int) -> bool:
     except ProcessLookupError:
         return False
     except PermissionError:
+        return True
+    return True
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # exists, owned by someone else
         return True
     return True
 
@@ -166,16 +176,18 @@ class Supervisor:
         sys.exit(EXIT_KILLED)
 
     def install(self) -> None:
-        """Kill all children on SIGTERM/SIGHUP/SIGINT or when our parent dies.
+        """Kill all children on SIGTERM/SIGHUP/SIGINT, when parent_pid dies (wherever it is
+        in the process tree) or when our own parent changes (we were orphaned).
 
         Must be called from the main thread (signal handlers live there).
         """
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             signal.signal(sig, self._on_signal)
+        ppid = os.getppid()
 
         def watch():
             while True:
-                if os.getppid() != self.parent_pid:
+                if os.getppid() != ppid or not _pid_alive(self.parent_pid):
                     self.kill_all()
                     os._exit(EXIT_KILLED)  # sys.exit would only end this thread
                 time.sleep(self.poll_s)

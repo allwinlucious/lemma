@@ -26,6 +26,10 @@ testing hook: LEMMA_BACKOFF_S overrides the backoff (seconds, default 30) before
 retrying a rate-limited or timed-out CLI call."""
 
 
+PARENT_HELP = ("die when this PID dies, wherever it is in the process tree (default: our "
+               "parent); we also die if we are orphaned")
+
+
 def _err(msg: str) -> None:
     sys.stderr.write("%s: %s\n" % (NAME, msg))
 
@@ -36,10 +40,10 @@ def _parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="start a run from a manifest")
     r.add_argument("--manifest", required=True, type=Path)
-    r.add_argument("--parent-pid", type=int, help="die with this process (default: our parent)")
+    r.add_argument("--parent-pid", type=int, help=PARENT_HELP)
     s = sub.add_parser("resume", help="continue a run after a crash or stop")
     s.add_argument("--run-dir", required=True, type=Path)
-    s.add_argument("--parent-pid", type=int, help="die with this process (default: our parent)")
+    s.add_argument("--parent-pid", type=int, help=PARENT_HELP)
     c = sub.add_parser("clean", help="remove a run's worktrees and branches")
     c.add_argument("--run-dir", required=True, type=Path)
     c.add_argument("--all", action="store_true", help="also failed/blocked task worktrees")

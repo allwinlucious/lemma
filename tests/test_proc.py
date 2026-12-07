@@ -175,3 +175,37 @@ def test_run_does_not_return_a_result_once_shut_down(tmp_path):
     assert not t.is_alive()
     assert outcome == {"exit": 143}
     assert _wait_gone([spid], 7)
+
+
+WATCH_HELPER = """\
+import sys
+sys.path.insert(0, {runner!r})
+from pathlib import Path
+from lemma.proc import Supervisor
+sup = Supervisor(parent_pid=int(sys.argv[1]), poll_s=0.2)
+sup.install()
+here = Path(__file__).resolve().parent
+sup.shell("sleep 300 & echo $! > " + str(here / "pidfile") + "; wait", here, 600)
+"""
+
+
+def test_parent_pid_is_any_ancestor_not_just_the_direct_parent(tmp_path):
+    """--parent-pid means "die when this PID dies": an intermediate shell between the watched
+    process and the runner must not kill the run; the watched process dying must."""
+    helper = tmp_path / "watch_helper.py"
+    helper.write_text(WATCH_HELPER.format(runner=RUNNER_DIR))
+    # watched (outer sh) -> intermediate sh (does not exec) -> runner
+    watched = subprocess.Popen(
+        ["sh", "-c", 'sh -c "%s %s \\$0 & echo \\$! > hpid; wait; :" $$ & wait'
+         % (sys.executable, helper)], cwd=str(tmp_path))
+    try:
+        hpid = _wait_pid_in(tmp_path / "hpid")
+        spid = _wait_pid_in(tmp_path / "pidfile")
+        time.sleep(1.0)  # several watcher polls
+        assert _alive(hpid) and _alive(spid)
+        watched.kill()
+        watched.wait()
+        assert _wait_gone([hpid, spid], 10)
+    finally:
+        if watched.poll() is None:
+            watched.kill()
