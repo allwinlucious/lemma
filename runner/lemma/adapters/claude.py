@@ -17,10 +17,11 @@ from __future__ import annotations
 # smoke (tests/smoke/enforce.sh, 2.1.337) showed acceptEdits + --permission-prompts none
 # still let Write create a file outside the worktree. So edit roles also pass --restricted,
 # which confines the file tools to the working directory and drops Bash unless --tools
-# names it (hence --tools with the full edit set). Read-only roles skip --restricted: they
-# have no write tools and must read diffs/files outside cwd by absolute path; the smoke showed
-# Read outside cwd is a permission prompt (so denied under prompts none) unless
-# --allowedTools names the read tools, so read-only roles allow them explicitly.
+# names it (hence --tools with the full edit set). Read-only roles also pass --restricted,
+# with --add-dir for each read_dirs entry (the dir holding the diff, which Lemma writes
+# outside the worktree): the smoke showed Read outside the working directories is a prompt,
+# denied under prompts none. A blind reviewer gets no --add-dir: it sees only its own cwd.
+# Edit roles run with TMPDIR=<worktree>/.lemma-tmp (base.Adapter.run).
 #
 # Every role (flags checked in `claude --help` 2.1.337 and the binary):
 #   --setting-sources ""     load no user/project/local settings files (the parser maps "" to
@@ -57,13 +58,17 @@ class ClaudeAdapter(Adapter):
         return {"read_only": True, "worktree_edits": True,
                 "network_off": True, "per_run_grants": True}
 
-    def argv(self, role, slot, cwd, prompt, out_file, timeout_s):
+    def argv(self, role, slot, cwd, prompt, out_file, timeout_s, read_dirs=()):
         a = ["claude", "-p", "--model", slot["model"], "--effort", slot["effort"],
              "--output-format", "text", "--setting-sources", "", "--strict-mcp-config",
              "--permission-prompts", "none"]
         if role in ROLE_READ_ONLY:
-            a += ["--tools", READ_TOOLS, "--allowedTools", READ_TOOLS,
-                  "--disallowedTools", ",".join(NO_WEB)]
+            # --restricted: Read/Grep/Glob see only cwd plus the --add-dir directories
+            # (read without a prompt); a blind reviewer gets no extra directory.
+            a += ["--restricted", "--tools", READ_TOOLS, "--disallowedTools", ",".join(NO_WEB)]
+            if role != "blind_reviewer":
+                for d in read_dirs:
+                    a += ["--add-dir", str(d)]
         else:
             a += ["--restricted", "--tools", EDIT_TOOLS,
                   "--settings", json.dumps(SANDBOX),

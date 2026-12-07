@@ -37,7 +37,8 @@ def ensure_excluded(repo: Path) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     text = f.read_text() if f.exists() else ""
     have = set(text.splitlines())
-    want = [".%s/" % NAME, ".%s-submission.md" % NAME, ".%s-prompt.md" % NAME]
+    want = [".%s/" % NAME, ".%s-submission.md" % NAME, ".%s-prompt.md" % NAME,
+            ".%s-tmp/" % NAME, ".claude/.cc-writes"]  # goldfish TMPDIR, Claude Code write log
     add = [w for w in want if w not in have]
     if add:
         if text and not text.endswith("\n"):

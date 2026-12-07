@@ -2,16 +2,18 @@ from __future__ import annotations
 
 # Verified against agy 1.5.25: -p, --model, --print-timeout, --mode (plan|accept-edits),
 # --settings, --sandbox. (agy also has --dangerously-skip-permissions; never used.)
-# Read-only: --mode plan, allow [read_file(/)] (rule syntax from the 1.5.25 binary: without it
-# headless plan mode auto-denies reading a diff outside cwd by absolute path and the run ends
-# with no output). Edit: --mode accept-edits --sandbox, allow [] and
+# Read-only: --mode plan, allow [read_file(<dir>) per read_dirs entry] (rule syntax from the
+# 1.5.25 binary: without it headless plan mode auto-denies reading a diff outside cwd by
+# absolute path and the run ends with no output); a blind reviewer gets allow []. Edit: --mode accept-edits --sandbox, allow [] and
 # toolPermission proceed-in-sandbox (shell commands auto-run inside the terminal sandbox; a
 # command(...) allow rule runs the command OUTSIDE the sandbox, so none is given).
 # Host smoke (tests/smoke/enforce.sh, 1.5.25): even sandboxed, shell commands could write to
 # $TMPDIR and ~/Library/Caches (outside the worktree; /Users/Shared was blocked) and no
 # setting was found to narrow that, so worktree_edits is False: agy edit slots are
-# unavailable. agy has no network switch, so network_off is False.
+# unavailable. The edit-role argv below is kept for re-enabling once a later agy can confine
+# writes. agy has no network switch, so network_off is False.
 import json
+import os
 import re
 
 from lemma.adapters.base import ROLE_READ_ONLY, Adapter
@@ -31,12 +33,16 @@ class AgyAdapter(Adapter):
         return {"read_only": True, "worktree_edits": False,
                 "network_off": False, "per_run_grants": True}
 
-    def argv(self, role, slot, cwd, prompt, out_file, timeout_s):
+    def argv(self, role, slot, cwd, prompt, out_file, timeout_s, read_dirs=()):
         model = slot["model"]
         if _SUFFIX.search(model):
             model = _SUFFIX.sub("-" + slot["effort"], model)
         read_only = role in ROLE_READ_ONLY
-        settings = {"permissions": {"allow": ["read_file(/)"] if read_only else []}}
+        # read-only: cwd plus a read_file(<dir>) grant per read_dirs entry (blind: cwd only)
+        dirs = [] if role == "blind_reviewer" or not read_only else read_dirs
+        # agy matches grants against the real path (macOS: /var is /private/var)
+        settings = {"permissions": {"allow": ["read_file(%s)" % os.path.realpath(str(d))
+                                              for d in dirs]}}
         if not read_only:
             settings["toolPermission"] = "proceed-in-sandbox"
         if len(prompt.encode("utf-8")) > BIG_PROMPT:

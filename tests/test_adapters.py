@@ -52,8 +52,8 @@ def test_agy_effort_suffix_replaced():
         "permissions": {"allow": []}, "toolPermission": "proceed-in-sandbox"}
     r, _ = _argv("agy", "reviewer", slot)
     assert r[r.index("--mode") + 1] == "plan" and "--sandbox" not in r
-    # host smoke: without a read rule, reading a diff outside cwd is auto-denied
-    assert json.loads(r[r.index("--settings") + 1]) == {"permissions": {"allow": ["read_file(/)"]}}
+    # no read_dirs given: cwd only (reads outside need read_file(<dir>) rules, see below)
+    assert json.loads(r[r.index("--settings") + 1]) == {"permissions": {"allow": []}}
     plain, _ = _argv("agy", "reviewer", dict(SLOT, model="gemini-3"))
     assert plain[plain.index("--model") + 1] == "gemini-3"
 
@@ -102,10 +102,7 @@ def test_claude_read_only_role_no_web():
         a, _ = _argv("claude", role)
         assert a[a.index("--tools") + 1] == "Read,Grep,Glob"
         assert set(a[a.index("--disallowedTools") + 1].split(",")) == {"WebFetch", "WebSearch"}
-        assert "--permission-mode" not in a
-        # host smoke (2.1.337): Read outside cwd (the diff) prompts, so denied, unless allowed
-        assert a[a.index("--allowedTools") + 1] == "Read,Grep,Glob"
-        assert "--restricted" not in a  # would confine reads to cwd (diffs live outside)
+        assert "--permission-mode" not in a and "--allowedTools" not in a
 
 
 def test_claude_no_user_layers_mcp_or_prompts_every_role():
@@ -141,7 +138,7 @@ def test_codex_edit_role_network_off():
 def test_agy_plan_reviewer_is_plan_mode():
     a, _ = _argv("agy", "plan_reviewer")
     assert a[a.index("--mode") + 1] == "plan" and "--sandbox" not in a
-    assert _settings(a) == {"permissions": {"allow": ["read_file(/)"]}}
+    assert _settings(a) == {"permissions": {"allow": []}}
 
 
 CAPS = {"read_only", "worktree_edits", "network_off", "per_run_grants"}
@@ -279,3 +276,87 @@ def test_auth_regex_ignores_ordinary_login_text():
                                  "401 Unauthorized", "authentication failed"])
 def test_auth_regex_matches_known_messages(msg):
     assert classify_status(R(1, "", msg)) == RunStatus.AUTH_ERROR
+
+
+# --- review round 1: read scope, blind reviewer, goldfish TMPDIR --------------------------
+
+def _argv_rd(cli, role, read_dirs):
+    return get_adapter(cli).argv(role, SLOT, Path("/w"), "p", Path("/o/out.txt"), 60,
+                                 read_dirs=read_dirs)
+
+
+def _all(a, flag):
+    return [a[i + 1] for i, x in enumerate(a) if x == flag]
+
+
+def test_claude_reviewer_reads_only_cwd_and_read_dirs():
+    for role in ("reviewer", "lead", "plan_reviewer"):
+        a, _ = _argv_rd("claude", role, [Path("/run/T1")])
+        assert "--restricted" in a  # file tools confined to cwd + --add-dir
+        assert _all(a, "--add-dir") == ["/run/T1"]
+        assert "--allowedTools" not in a  # no blanket Read anywhere
+        assert a[a.index("--tools") + 1] == "Read,Grep,Glob"
+    a, _ = _argv_rd("claude", "reviewer", [])
+    assert "--add-dir" not in a and "--restricted" in a
+
+
+def test_claude_blind_reviewer_ignores_read_dirs():
+    a, _ = _argv_rd("claude", "blind_reviewer", [Path("/run/T1")])
+    assert "--restricted" in a and "--add-dir" not in a and "--allowedTools" not in a
+
+
+def test_agy_reviewer_reads_only_read_dirs():
+    a, _ = _argv_rd("agy", "reviewer", [Path("/run/T1"), Path("/x")])
+    assert _settings(a) == {"permissions": {"allow": ["read_file(/run/T1)", "read_file(/x)"]}}
+    a, _ = _argv_rd("agy", "reviewer", [])
+    assert _settings(a) == {"permissions": {"allow": []}}
+
+
+def test_agy_blind_reviewer_ignores_read_dirs():
+    a, _ = _argv_rd("agy", "blind_reviewer", [Path("/run/T1")])
+    assert _settings(a) == {"permissions": {"allow": []}}
+
+
+def test_codex_read_dirs_change_nothing():
+    # codex read-only can read the whole disk anyway (sandbox: read-only, network off);
+    # blindness for codex is prompt-level only (documented)
+    assert _argv_rd("codex", "reviewer", [Path("/run/T1")]) == _argv("codex", "reviewer")
+
+
+@pytest.mark.parametrize("cli", ["claude", "codex", "agy"])
+def test_edit_role_tmpdir_inside_worktree(tmp_path, fake_path, cli):
+    dump = tmp_path / "env.json"
+    env = fake_path([{"cli": cli, "stdout": "ok", "dump_env": str(dump)}])
+    cwd = _cwd(tmp_path)
+    get_adapter(cli).run(EnvSup(env), "builder", SLOT, cwd, "p", 30)
+    got = json.loads(dump.read_text())
+    assert got["TMPDIR"] == str(cwd / ".lemma-tmp")
+    assert not (cwd / ".lemma-tmp").exists()  # removed after the run
+
+
+def test_read_only_role_keeps_tmpdir(tmp_path, fake_path, monkeypatch):
+    monkeypatch.setenv("TMPDIR", "/somewhere/tmp")
+    dump = tmp_path / "env.json"
+    env = fake_path([{"cli": "claude", "stdout": "ok", "dump_env": str(dump)}])
+    cwd = _cwd(tmp_path)
+    get_adapter("claude").run(EnvSup(env), "reviewer", SLOT, cwd, "p", 30)
+    assert json.loads(dump.read_text())["TMPDIR"] == "/somewhere/tmp"
+    assert not (cwd / ".lemma-tmp").exists()
+
+
+def test_run_passes_read_dirs_to_argv(tmp_path, fake_path):
+    env = fake_path([{"cli": "claude", "stdout": "ok"}])
+    get_adapter("claude").run(EnvSup(env), "reviewer", SLOT, _cwd(tmp_path), "p", 30,
+                              read_dirs=[tmp_path / "rd"])
+    log = json.loads(Path(env["LEMMA_FAKE_LOG"]).read_text().splitlines()[0])
+    assert _all(log["argv"], "--add-dir") == [str(tmp_path / "rd")]
+
+
+def test_agy_read_dirs_resolved(tmp_path):
+    # host smoke: agy matches grants against the real path (/var -> /private/var on macOS)
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    a, _ = _argv_rd("agy", "reviewer", [link])
+    assert _settings(a) == {"permissions": {"allow": ["read_file(%s)" % real.resolve()]}}

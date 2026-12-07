@@ -92,3 +92,14 @@ def test_review_branch_retries_missing_verdict_once(tmp_path, repo, fake_path, m
                         [{"cli": "claude", "stdout": "forgot"}, review("APPROVE")], "trivial")
     assert len(log) == 2
     assert res["requirements_logic"]["verdict"] == "APPROVE"
+
+
+def test_review_branch_read_scope(tmp_path, repo, fake_path, monkeypatch):
+    branch(repo)
+    res, out, log = run(tmp_path, repo, fake_path, monkeypatch, [review("APPROVE")] * 5, "high")
+    for r in log:
+        add = [r["argv"][i + 1] for i, x in enumerate(r["argv"]) if x == "--add-dir"]
+        if r["cwd_files"] == ["diff.patch"]:  # blind: its cwd only
+            assert add == []
+        else:  # the dir holding diff.patch, nothing wider
+            assert add == [str(out)]

@@ -4,7 +4,7 @@ from __future__ import annotations
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Collection, Dict, List, Optional, Tuple
+from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 from . import NAME, gitops
 from .adapters.base import RunResult, RunStatus
@@ -14,7 +14,8 @@ from .slots import SlotsExhausted, call_with_fallback
 from .verdict import panel_decision, parse_verdict
 
 SUBMISSION = ".%s-submission.md" % NAME
-EXCLUDE = [SUBMISSION, ".%s-prompt.md" % NAME]
+# never committed: Lemma's own files, the edit roles' TMPDIR and Claude Code's write log
+EXCLUDE = [SUBMISSION, ".%s-prompt.md" % NAME, ".%s-tmp/" % NAME, ".claude/.cc-writes"]
 BLIND = "robustness_blind"
 FINAL = "_final"  # lineup key and call_slot task_id of the final integration gate
 EDIT_ROLES = ("test_writer", "builder", "fixer")  # roles that change the task worktree
@@ -60,8 +61,8 @@ class TaskPipeline:
     # --- goldfish calls ----------------------------------------------------
 
     def call_slot(self, task_id: str, role: str, persona: Optional[str], slots: List[dict],
-                  cwd: Path, prompt: str,
-                  author_family: Optional[Collection[str]]) -> Tuple[RunResult, dict]:
+                  cwd: Path, prompt: str, author_family: Optional[Collection[str]],
+                  read_dirs: Sequence[Path] = ()) -> Tuple[RunResult, dict]:
         """Run the first usable slot; returns only OK results.
 
         author_family: a family, or a collection of families, that must not be used.
@@ -99,7 +100,7 @@ class TaskPipeline:
         res, slot = call_with_fallback(self.sup, role, persona, slots, cwd, prompt, self.timeout,
                                        excluded, self.backoff_s, record=record,
                                        log=lambda m: self.store.log(task_id, m),
-                                       before_retry=before_retry)
+                                       before_retry=before_retry, read_dirs=read_dirs)
         st = self.store.load()
         e = entry(st)
         e["slots"] = dict(e.get("slots") or {}, **{key: slot})
@@ -244,11 +245,11 @@ class TaskPipeline:
         red_flags = self._red_flags(wt, acc_blobs)
         verdicts, reports = {}, []
         for persona in task["panel"]:
-            blind_dir = None
+            blind_dir, read_dirs = None, [tdir]  # the reviewer may read the diff's dir
             if persona == BLIND:  # outside the repo, nothing but the diff
                 blind_dir = Path(tempfile.mkdtemp(prefix="%s-blind-" % NAME))
                 shutil.copyfile(str(diff_path), str(blind_dir / "diff.patch"))
-                cwd, role = blind_dir, "blind_reviewer"
+                cwd, role, read_dirs = blind_dir, "blind_reviewer", []
                 prompt = render("reviewer_blind", diff_path="diff.patch",
                                 persona=persona_text(BLIND))
             else:
@@ -259,7 +260,7 @@ class TaskPipeline:
             try:
                 for attempt in range(1 + int(self.limits["verdict_retries"])):
                     res, _ = self.call_slot(tid, role, persona, lineup["reviewers"][persona], cwd,
-                                            prompt, authors)
+                                            prompt, authors, read_dirs=read_dirs)
                     output = res.output
                     (tdir / ("review-%s-%d-%s.md" % (tag, attempt, persona))).write_text(
                         output, encoding="utf-8")

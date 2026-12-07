@@ -425,3 +425,26 @@ def test_fallback_swaps_recorded_in_task_state(make_manifest, repo, fake_path, m
     assert r.execute() == "merged"
     assert r.task()["swaps"] == [{"role": "builder", "persona": None, "from": a, "to": b,
                                   "reason": "rate_limited"}]
+
+
+def test_reviewer_may_read_only_the_task_dir_holding_the_diff(make_manifest, repo, fake_path,
+                                                              monkeypatch):
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build(), review("APPROVE")])
+    assert r.execute() == "merged"
+    argv = r.log("claude")[0]["argv"]
+    add = [argv[i + 1] for i, x in enumerate(argv) if x == "--add-dir"]
+    assert len(add) == 1 and os.path.isfile(os.path.join(add[0], "diff-0.patch"))
+    assert not add[0].startswith(str(task_wt(r.m, "T1")))
+
+
+def test_cli_scratch_files_never_committed(make_manifest, repo, fake_path, monkeypatch):
+    from lemma.pipeline import EXCLUDE
+    assert ".claude/.cc-writes" in EXCLUDE and ".lemma-tmp/" in EXCLUDE
+    junk = build()
+    junk["write"] = dict(junk["write"], **{".claude/.cc-writes": "x\n",
+                                          ".lemma-tmp/pytest-of-x/f": "x\n"})
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), junk, review("APPROVE")])
+    assert r.execute() == "merged"
+    files = r.run_files()
+    assert ".claude/.cc-writes" not in files
+    assert not any(f.startswith(".lemma-tmp/") for f in files)

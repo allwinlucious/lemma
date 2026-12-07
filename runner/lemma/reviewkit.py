@@ -5,7 +5,7 @@ import contextlib
 import datetime
 import os
 from pathlib import Path
-from typing import Dict, Iterator, List
+from typing import Dict, Iterator, List, Sequence
 
 from . import NAME, gitops
 from .slots import SlotsExhausted, call_with_fallback, slot_name
@@ -30,7 +30,8 @@ def temp_worktree(repo: Path, prefix: str, ref: str) -> Iterator[Path]:
 
 def run_persona(sup, role: str, persona: str, slots: List[dict], cwd: Path, prompt: str,
                 timeout_s: int, excluded: List[str], out_dir: Path, notes: List[str],
-                backoff_s: float = 30.0, verdict_retries: int = 1) -> dict:
+                backoff_s: float = 30.0, verdict_retries: int = 1,
+                read_dirs: Sequence[Path] = ()) -> dict:
     """One reviewer through the slot fallback; an answer without a verdict line is asked
     again up to verdict_retries times. Writes out_dir/<persona>.md from the last attempt."""
     def record(ev: dict) -> None:
@@ -45,7 +46,8 @@ def run_persona(sup, role: str, persona: str, slots: List[dict], cwd: Path, prom
     try:
         for _ in range(1 + int(verdict_retries)):
             res, slot = call_with_fallback(sup, role, persona, slots, cwd, prompt, timeout_s,
-                                           excluded, backoff_s, record=record, skip=skip)
+                                           excluded, backoff_s, record=record, skip=skip,
+                                           read_dirs=read_dirs)
             output = res.output
             verdict = parse_verdict(output)
             if verdict is not None:

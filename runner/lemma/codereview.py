@@ -36,11 +36,11 @@ def review_branch(repo: Path, base: str, head: str, panel: Union[str, List[str]]
     results, notes = {}, []  # type: Dict[str, dict], List[str]
     with temp_worktree(repo, "review", head_sha) as wt:
         for persona in personas:
-            blind_dir = None
+            blind_dir, read_dirs = None, [out_dir]  # the reviewer may read diff.patch's dir
             if persona == BLIND:  # outside the repo, nothing but the diff
                 blind_dir = Path(tempfile.mkdtemp(prefix="%s-blind-" % NAME))
                 shutil.copyfile(str(diff_path), str(blind_dir / "diff.patch"))
-                cwd, role = blind_dir, "blind_reviewer"
+                cwd, role, read_dirs = blind_dir, "blind_reviewer", []
                 prompt = render("reviewer_blind", diff_path="diff.patch",
                                 persona=persona_text(BLIND))
             else:
@@ -52,7 +52,8 @@ def review_branch(repo: Path, base: str, head: str, panel: Union[str, List[str]]
             try:
                 results[persona] = run_persona(sup, role, persona, slots.get(persona, []), cwd,
                                                prompt, timeout_s, [author_family], out_dir,
-                                               notes, backoff_s, verdict_retries)
+                                               notes, backoff_s, verdict_retries,
+                                               read_dirs=read_dirs)
             finally:
                 if blind_dir is not None:
                     shutil.rmtree(str(blind_dir), ignore_errors=True)

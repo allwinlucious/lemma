@@ -6,14 +6,18 @@ import tempfile
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
+from lemma import NAME
 from lemma.envpolicy import goldfish_env
 from lemma.families import classify, load_families
 from lemma.proc import Result, Supervisor
 
 ROLE_READ_ONLY = {"reviewer", "blind_reviewer", "lead", "plan_reviewer"}
 ROLE_EDIT = {"test_writer", "builder", "fixer"}
+# Edit roles get TMPDIR inside their worktree (excluded from commits, removed after the run):
+# the CLI sandboxes may write only there, so the default $TMPDIR is not writable for them.
+GOLDFISH_TMP = ".%s-tmp" % NAME
 
 
 class RunStatus(str, Enum):
@@ -86,23 +90,32 @@ class Adapter:
         return False
 
     def argv(self, role: str, slot: dict, cwd: Path, prompt: str, out_file: Path,
-             timeout_s: int) -> Tuple[List[str], Optional[str]]:
+             timeout_s: int, read_dirs: Sequence[Path] = ()) -> Tuple[List[str], Optional[str]]:
+        """read_dirs: directories outside cwd a read-only role may read (e.g. the one
+        holding the diff); a blind reviewer ignores them."""
         raise NotImplementedError
 
     def read_output(self, raw: Result, out_file: Path) -> str:
         return raw.stdout
 
     def run(self, sup: Supervisor, role: str, slot: dict, cwd: Path, prompt: str,
-            timeout_s: int) -> RunResult:
+            timeout_s: int, read_dirs: Sequence[Path] = ()) -> RunResult:
         tmp = Path(tempfile.mkdtemp(prefix="lemma-out-"))
         out_file = tmp / "out.txt"
-        argv, stdin = self.argv(role, slot, cwd, prompt, out_file, timeout_s)
+        env = goldfish_env(self.cli)
+        gtmp = Path(cwd) / GOLDFISH_TMP
+        if role in ROLE_EDIT:
+            gtmp.mkdir(exist_ok=True)
+            env["TMPDIR"] = str(gtmp)
         try:
-            raw = sup.run(argv, cwd, timeout_s, stdin=stdin,
-                          env=goldfish_env(self.cli), replace_env=True)
+            argv, stdin = self.argv(role, slot, cwd, prompt, out_file, timeout_s,
+                                    read_dirs=read_dirs)
+            raw = sup.run(argv, cwd, timeout_s, stdin=stdin, env=env, replace_env=True)
             output = self.read_output(raw, out_file)
         finally:
             shutil.rmtree(str(tmp), ignore_errors=True)
+            if role in ROLE_EDIT:
+                shutil.rmtree(str(gtmp), ignore_errors=True)
             self.cleanup(cwd)
         return RunResult(classify_status(raw, output), output, raw)
 

@@ -6,7 +6,8 @@ from __future__ import annotations
 # network_access, found in the 0.172.0 binary's config schema; -c takes dotted TOML paths).
 # workspace-write also allows $TMPDIR and /tmp by default; the host smoke (enforce.sh) showed
 # a builder writing outside its worktree there, so exclude_tmpdir_env_var and
-# exclude_slash_tmp (same config table, both in the 0.172.0 binary) are set to true.
+# exclude_slash_tmp (same config table, both in the 0.172.0 binary) are set to true; edit
+# roles get TMPDIR=<worktree>/.lemma-tmp instead (base.Adapter.run).
 # Every role: --ignore-user-config ("Do not load $CODEX_HOME/config.toml; auth still uses
 # CODEX_HOME", codex exec --help), so user MCP servers/hooks/profiles do not load.
 import json
@@ -21,7 +22,9 @@ class CodexAdapter(Adapter):
         return {"read_only": True, "worktree_edits": True,
                 "network_off": True, "per_run_grants": True}
 
-    def argv(self, role, slot, cwd, prompt, out_file, timeout_s):
+    def argv(self, role, slot, cwd, prompt, out_file, timeout_s, read_dirs=()):
+        # read_dirs is not needed: the read-only sandbox reads the whole disk (writes and
+        # network are what it blocks), so a blind codex reviewer is blind by prompt only.
         a = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
              "-C", str(cwd),
              "-m", slot["model"], "-c", "model_reasoning_effort=%s" % slot["effort"]]

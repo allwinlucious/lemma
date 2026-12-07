@@ -69,7 +69,8 @@ def test_ensure_excluded_idempotent(repo):
     gitops.ensure_excluded(repo)
     gitops.ensure_excluded(repo)
     ex = (repo / ".git" / "info" / "exclude").read_text().splitlines()
-    for line in (".lemma/", ".lemma-submission.md", ".lemma-prompt.md"):
+    for line in (".lemma/", ".lemma-submission.md", ".lemma-prompt.md", ".lemma-tmp/",
+                 ".claude/.cc-writes"):
         assert ex.count(line) == 1
     assert gitops.git(repo, "status", "--porcelain") == ""
 
