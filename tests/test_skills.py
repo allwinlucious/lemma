@@ -1,0 +1,66 @@
+"""Skill files: valid frontmatter, only real runner subcommands, never detach the runner."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from lemma import cli
+
+SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
+SKILLS = ("lemma-plan", "lemma-build", "lemma-review")
+# `bin/lemma <word>` or `$LEMMA <word>` / `${LEMMA} <word>`
+CMD_RE = re.compile(r"(?:bin/lemma|\$\{?LEMMA\}?)\"?[ \t]+([A-Za-z][A-Za-z_-]*)")
+
+
+def _text(name):
+    return (SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
+
+
+def _frontmatter(text):
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    assert m, "missing YAML frontmatter"
+    fields = {}
+    for line in m.group(1).splitlines():
+        if ":" in line and not line.startswith((" ", "\t")):
+            k, v = line.split(":", 1)
+            fields[k.strip()] = v.strip()
+    return fields
+
+
+def _subcommands():
+    ap = cli._parser()
+    sub = next(a for a in ap._actions if a.dest == "cmd")
+    return set(sub.choices)
+
+
+@pytest.mark.parametrize("name", SKILLS)
+def test_skill_frontmatter_valid(name):
+    fm = _frontmatter(_text(name))
+    assert fm.get("name") == name
+    assert fm.get("description", "").strip(" \"'")
+    assert fm.get("license") == "Apache-2.0"
+
+
+@pytest.mark.parametrize("name", SKILLS)
+def test_skills_reference_only_real_subcommands(name):
+    used = set(CMD_RE.findall(_text(name)))
+    assert used, "no runner commands referenced"
+    assert used <= _subcommands(), used - _subcommands()
+
+
+def test_skills_cover_their_subcommands():
+    assert {"discover", "scores", "lineup", "review-plan", "preflight"} \
+        <= set(CMD_RE.findall(_text("lemma-plan")))
+    assert {"run", "status", "resume", "clean"} <= set(CMD_RE.findall(_text("lemma-build")))
+    assert "review" in set(CMD_RE.findall(_text("lemma-review")))
+
+
+@pytest.mark.parametrize("name", SKILLS)
+def test_skills_never_suggest_detaching(name):
+    text = _text(name)
+    for word in ("nohup", "setsid", "disown"):
+        assert word not in text, word
+    for line in text.splitlines():
+        assert not re.search(r"(?<!&)&\s*(`|$)", line.rstrip()), line
