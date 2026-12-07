@@ -4,16 +4,17 @@ Check commands omit secret-looking names and values containing credentials in UR
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Dict, Mapping, Optional
+from typing import Dict, Mapping, Optional, Tuple
 
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / "data" / "env_allow.json"
-# Userinfo ends at @ in the authority, before the path, query or fragment starts.
-_URL_USERINFO = re.compile(r"://[^\s/?#@]*@")
-_PROXY_USERINFO = re.compile(r"(?:(?:[A-Za-z][A-Za-z0-9+.-]*:)?//)?[^\s/?#@]*@")
+# An explicit password may contain unescaped /, ? or #. Commas and apostrophes
+# can be part of those credentials, but delimit text around a bare username.
+_URL_USERINFO = re.compile(r"""://(?:[^\s:/?#@"<>]*:[^\s@"<>]*|[^\s:/?#@"',<>]*)@""")
 
 
 def _load() -> dict:
@@ -31,10 +32,7 @@ def _allowed(name: str, patterns) -> bool:
 
 
 def _proxy_has_userinfo(name: str, value: str) -> bool:
-    if not name.upper().endswith("_PROXY"):
-        return False
-    entries = value.split(",") if name.upper() == "NO_PROXY" else (value,)
-    return any(_PROXY_USERINFO.match(entry.strip()) for entry in entries)
+    return name.upper().endswith("_PROXY") and "@" in value
 
 
 def goldfish_env(cli: str, base: Optional[Mapping[str, str]] = None,
@@ -42,20 +40,37 @@ def goldfish_env(cli: str, base: Optional[Mapping[str, str]] = None,
     table = _load() if table is None else table
     patterns = list(table.get("common", [])) + list(table.get(cli, []))
     src = os.environ if base is None else base
-    return {k: v for k, v in src.items() if _allowed(k, patterns)
-            and not _proxy_has_userinfo(k, v)}
+    env = {k: v for k, v in src.items() if _allowed(k, patterns)}
+    withheld = sorted(k for k, v in env.items() if _proxy_has_userinfo(k, v))
+    for k in withheld:
+        del env[k]
+    if withheld:
+        logging.getLogger(__name__).warning("Withheld proxy settings containing userinfo for %s: %s",
+                                            cli, ", ".join(withheld))
+    return env
 
 
 def check_env(tmpdir: str, base: Optional[Mapping[str, str]] = None,
               table: Optional[dict] = None) -> Dict[str, str]:
-    """Environment for check commands: the user's, minus secret-looking variables, with
-    TMPDIR set to tmpdir."""
+    """Return the filtered environment for checks with TMPDIR set to tmpdir."""
+    return check_env_with_notice(tmpdir, base, table)[0]
+
+
+def check_env_with_notice(tmpdir: str, base: Optional[Mapping[str, str]] = None,
+                          table: Optional[dict] = None) -> Tuple[Dict[str, str], str]:
+    """Return the check environment and a names-only notice about value filtering."""
     table = _load() if table is None else table
     deny = [p.upper() for p in table.get("check_deny", [])]
     allow = table.get("check_allow", [])
     src = os.environ if base is None else base
-    env = {k: v for k, v in src.items()
-           if not _URL_USERINFO.search(v) and not _proxy_has_userinfo(k, v)
-           and (_allowed(k, allow) or not any(fnmatchcase(k.upper(), p) for p in deny))}
+    env = {}
+    withheld = []
+    for k, v in src.items():
+        if _proxy_has_userinfo(k, v) or _URL_USERINFO.search(v):
+            withheld.append(k)
+        elif _allowed(k, allow) or not any(fnmatchcase(k.upper(), p) for p in deny):
+            env[k] = v
     env["TMPDIR"] = tmpdir
-    return env
+    notice = "Withheld check environment variables containing userinfo: %s" % (
+        ", ".join(sorted(withheld))) if withheld else ""
+    return env, notice

@@ -1,6 +1,8 @@
 """Per-task pipeline: acceptance tests, build, checks, cross-family review, fix loop, merge."""
 from __future__ import annotations
 
+import errno
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -8,7 +10,7 @@ from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 from . import NAME, gitops
 from .adapters.base import GOLDFISH_TMP, RunResult, RunStatus
-from .envpolicy import check_env
+from .envpolicy import check_env_with_notice
 from .manifest import limits
 from .prompts import persona_text, render
 from .slots import SlotsExhausted, call_with_fallback
@@ -45,6 +47,40 @@ def task_wt(manifest: dict, task_id: str) -> Path:
 
 def _bullets(items: List[str]) -> str:
     return "\n".join("- %s" % i for i in items) or "(none)"
+
+
+def _remove_check_tree(tmp: Path) -> List[str]:
+    errors = []
+    retried = set()
+
+    def onerror(func, name, exc_info):
+        exc = exc_info[1]
+        operation = (func, name)
+        if isinstance(exc, PermissionError) and operation not in retried:
+            retried.add(operation)
+            path = Path(name)
+            try:
+                # Unlinking a file needs write permission on its parent.
+                if path != tmp:
+                    os.chmod(path.parent, 0o700, follow_symlinks=False)
+                if func in (os.unlink, os.rmdir):
+                    func(name)
+                elif func in (os.open, os.scandir, os.lstat):
+                    os.chmod(path, 0o700, follow_symlinks=False)
+                    shutil.rmtree(name, onerror=onerror)
+                else:
+                    raise exc
+                return
+            except OSError as retry_exc:
+                exc = retry_exc
+        if not isinstance(exc, FileNotFoundError):
+            errors.append("%s: %s" % (name, exc))
+
+    try:
+        shutil.rmtree(str(tmp), onerror=onerror)
+    except OSError as exc:
+        errors.append(str(exc))
+    return errors
 
 
 class TaskPipeline:
@@ -129,27 +165,43 @@ class TaskPipeline:
         """Run one batch with a filtered environment and its own private TMPDIR."""
         failures = []
         root = Path(wt) / GOLDFISH_TMP
+        made = False
+        tmp = None
         try:
-            root.mkdir(mode=0o700, exist_ok=True)
-            if root.is_symlink():
-                raise OSError("temporary directory is a symlink")
-            tmp = tempfile.mkdtemp(prefix="check-", dir=root)
-        except OSError as exc:
-            message = "cannot create check directory under %s: %s" % (root, exc)
-            if task_id != FINAL:
-                raise _TaskFailed(message) from exc
-            return False, message
-        try:
-            env = check_env(tmp)
+            try:
+                try:
+                    root.mkdir(mode=0o700)
+                    made = True
+                except FileExistsError:
+                    if root.is_symlink() or not root.is_dir():
+                        raise OSError("temporary path must be a real directory") from None
+                tmp = tempfile.mkdtemp(prefix="check-", dir=root)
+            except OSError as exc:
+                message = "cannot create check directory under %s: %s" % (root, exc)
+                if task_id != FINAL:
+                    raise _TaskFailed(message) from exc
+                return False, message
+            env, notice = check_env_with_notice(tmp)
+            if notice:
+                self.store.log(task_id, notice)
             for c in self.m["checks"]:
                 r = self.sup.shell(c["cmd"], wt, self.timeout, env=env)
                 if r.exit_code != 0 or r.timed_out:
                     failures.append("$ %s\n%s\n%s" % (c["cmd"], r.stdout, r.stderr))
         finally:
-            try:
-                shutil.rmtree(tmp)
-            except OSError as exc:
-                self.store.log(task_id, "could not remove check directory %s: %s" % (tmp, exc))
+            if tmp is not None:
+                errors = _remove_check_tree(Path(tmp))
+                if errors:
+                    self.store.log(task_id, "could not remove check directory %s: %s"
+                                   % (tmp, "\n".join(errors)))
+            if made:
+                try:
+                    root.rmdir()
+                except OSError as exc:
+                    if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+                        self.store.log(task_id, "could not remove check root %s: %s" % (root, exc))
+        if failures and notice:
+            failures.insert(0, notice)
         return not failures, "\n".join(failures)
 
     def _take_submission(self, wt: Path, tdir: Path, n: int) -> str:
