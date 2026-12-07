@@ -1,19 +1,51 @@
 from __future__ import annotations
 
-# Verified against claude 2.1.337 (Claude Code): -p, --model, --effort,
-# --output-format, --tools, --permission-mode, --allowedTools all exist.
+# Verified against claude 2.1.337 (Claude Code): -p, --model, --effort, --output-format,
+# --tools, --permission-mode, --allowedTools, --disallowedTools, --settings all exist.
+#
+# Edit roles: Bash runs in Claude Code's sandbox, set per run through --settings. Keys checked
+# against the settings schema compiled into the 2.1.337 binary and the official docs
+# (https://code.claude.com/docs/en/sandboxing):
+#   sandbox.enabled                    run Bash commands inside the sandbox
+#   sandbox.failIfUnavailable          exit at startup instead of running Bash unsandboxed
+#   sandbox.allowUnsandboxedCommands   false: the dangerouslyDisableSandbox escape is ignored
+#   sandbox.autoAllowBashIfSandboxed   sandboxed Bash needs no prompt (headless run)
+#   sandbox.network.allowedDomains     [] : no host is allowed
+#   sandbox.network.strictAllowlist    deny hosts outside allowedDomains instead of prompting
+# No sandbox.filesystem keys: the default sandbox write scope is the working directory (the
+# worktree) plus a per-user temp dir. Edit/Write tools run outside the sandbox; acceptEdits
+# auto-approves them only inside the working directory, other paths would need a prompt,
+# which a headless run cannot answer.
+import json
+
 from lemma.adapters.base import ROLE_READ_ONLY, Adapter
+
+NO_WEB = ["WebFetch", "WebSearch"]
+EDIT_DENY = ["Bash(git push:*)", "Bash(git remote:*)"] + NO_WEB
+SANDBOX = {"sandbox": {
+    "enabled": True,
+    "failIfUnavailable": True,
+    "allowUnsandboxedCommands": False,
+    "autoAllowBashIfSandboxed": True,
+    "network": {"allowedDomains": [], "strictAllowlist": True},
+}}
 
 
 class ClaudeAdapter(Adapter):
     cli = "claude"
 
+    def capabilities(self):
+        return {"read_only": True, "worktree_edits": True,
+                "network_off": True, "per_run_grants": True}
+
     def argv(self, role, slot, cwd, prompt, out_file, timeout_s):
         a = ["claude", "-p", "--model", slot["model"], "--effort", slot["effort"],
              "--output-format", "text"]
         if role in ROLE_READ_ONLY:
-            a += ["--tools", "Read,Grep,Glob"]
+            a += ["--tools", "Read,Grep,Glob", "--disallowedTools", ",".join(NO_WEB)]
         else:
-            a += ["--permission-mode", "acceptEdits",
-                  "--allowedTools", "Read,Grep,Glob,Edit,Write,Bash"]
+            a += ["--settings", json.dumps(SANDBOX),
+                  "--permission-mode", "acceptEdits",
+                  "--allowedTools", "Read,Grep,Glob,Edit,Write,Bash",
+                  "--disallowedTools", ",".join(EDIT_DENY)]
         return a, prompt

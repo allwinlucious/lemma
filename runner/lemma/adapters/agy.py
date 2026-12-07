@@ -2,6 +2,8 @@ from __future__ import annotations
 
 # Verified against agy 1.5.25: -p, --model, --print-timeout, --mode (plan|accept-edits),
 # --settings, --sandbox. (agy also has --dangerously-skip-permissions; never used.)
+# Read-only: --mode plan with allow []. Edit: --mode accept-edits --sandbox. agy has no
+# network switch, so network_off is False.
 import json
 import re
 
@@ -14,6 +16,10 @@ _SUFFIX = re.compile(r"-(low|medium|high|xhigh)$")
 
 class AgyAdapter(Adapter):
     cli = "agy"
+
+    def capabilities(self):
+        return {"read_only": True, "worktree_edits": True,
+                "network_off": False, "per_run_grants": True}
 
     def argv(self, role, slot, cwd, prompt, out_file, timeout_s):
         model = slot["model"]

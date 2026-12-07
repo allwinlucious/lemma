@@ -1,17 +1,27 @@
 from __future__ import annotations
 
 # Verified against codex-cli 0.172.0: exec --skip-git-repo-check --ephemeral -C -m -c -s -o.
+# Edit roles: -s workspace-write (writes only in cwd) and network off through
+# -c sandbox_workspace_write.network_access=false (config key [sandbox_workspace_write]
+# network_access, found in the 0.172.0 binary's config schema; -c takes dotted TOML paths).
 from lemma.adapters.base import ROLE_READ_ONLY, Adapter
 
 
 class CodexAdapter(Adapter):
     cli = "codex"
 
+    def capabilities(self):
+        return {"read_only": True, "worktree_edits": True,
+                "network_off": True, "per_run_grants": True}
+
     def argv(self, role, slot, cwd, prompt, out_file, timeout_s):
-        sandbox = "read-only" if role in ROLE_READ_ONLY else "workspace-write"
         a = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-C", str(cwd),
-             "-m", slot["model"], "-c", "model_reasoning_effort=%s" % slot["effort"],
-             "-s", sandbox, "-o", str(out_file), "-"]
+             "-m", slot["model"], "-c", "model_reasoning_effort=%s" % slot["effort"]]
+        if role in ROLE_READ_ONLY:
+            a += ["-s", "read-only"]
+        else:
+            a += ["-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=false"]
+        a += ["-o", str(out_file), "-"]
         return a, prompt
 
     def read_output(self, raw, out_file):

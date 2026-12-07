@@ -11,7 +11,7 @@ from typing import List, Optional, Tuple
 from lemma.envpolicy import goldfish_env
 from lemma.proc import Result, Supervisor
 
-ROLE_READ_ONLY = {"reviewer", "blind_reviewer", "lead"}
+ROLE_READ_ONLY = {"reviewer", "blind_reviewer", "lead", "plan_reviewer"}
 ROLE_EDIT = {"test_writer", "builder", "fixer"}
 
 
@@ -51,6 +51,19 @@ def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
 
 class Adapter:
     cli = ""
+
+    def capabilities(self) -> dict:
+        """What this CLI can enforce: read_only, worktree_edits, network_off, per_run_grants."""
+        return {"read_only": False, "worktree_edits": False,
+                "network_off": False, "per_run_grants": False}
+
+    def can_enforce(self, role: str) -> bool:
+        caps = self.capabilities()
+        if role in ROLE_READ_ONLY:
+            return bool(caps.get("read_only"))
+        if role in ROLE_EDIT:
+            return bool(caps.get("worktree_edits"))
+        return False
 
     def argv(self, role: str, slot: dict, cwd: Path, prompt: str, out_file: Path,
              timeout_s: int) -> Tuple[List[str], Optional[str]]:

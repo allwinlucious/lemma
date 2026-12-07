@@ -59,7 +59,102 @@ def test_no_bypass_flags_ever():
     for cli in ("claude", "codex", "agy"):
         for role in ALL_ROLES:
             a, _ = _argv(cli, role)
-            assert not any("dangerously" in x for x in a)
+            assert not any("dangerously" in x or "bypass" in x.lower() for x in a)
+            assert "danger-full-access" not in a
+
+
+def test_plan_reviewer_is_read_only():
+    assert "plan_reviewer" in ROLE_READ_ONLY and "plan_reviewer" in ALL_ROLES
+
+
+def _settings(a):
+    return json.loads(a[a.index("--settings") + 1])
+
+
+def test_claude_edit_role_sandbox_settings():
+    for role in sorted(ROLE_EDIT):
+        a, _ = _argv("claude", role)
+        sb = _settings(a)["sandbox"]
+        assert sb["enabled"] is True
+        assert sb["failIfUnavailable"] is True
+        assert sb["allowUnsandboxedCommands"] is False
+        assert sb["network"]["allowedDomains"] == []
+        assert sb["network"]["strictAllowlist"] is True
+        assert "filesystem" not in sb  # writes stay at the default: the worktree (cwd) only
+        assert a[a.index("--permission-mode") + 1] == "acceptEdits"
+        assert a[a.index("--allowedTools") + 1] == "Read,Grep,Glob,Edit,Write,Bash"
+        denied = a[a.index("--disallowedTools") + 1].split(",")
+        assert {"Bash(git push:*)", "Bash(git remote:*)", "WebFetch", "WebSearch"} <= set(denied)
+        assert "bypassPermissions" not in a
+
+
+def test_claude_read_only_role_no_web():
+    for role in sorted(ROLE_READ_ONLY):
+        a, _ = _argv("claude", role)
+        assert a[a.index("--tools") + 1] == "Read,Grep,Glob"
+        assert set(a[a.index("--disallowedTools") + 1].split(",")) == {"WebFetch", "WebSearch"}
+        assert "--permission-mode" not in a and "--allowedTools" not in a
+
+
+def test_codex_edit_role_network_off():
+    for role in sorted(ROLE_EDIT):
+        a, _ = _argv("codex", role)
+        assert a[a.index("-s") + 1] == "workspace-write"
+        cs = [a[i + 1] for i, x in enumerate(a) if x == "-c"]
+        assert "sandbox_workspace_write.network_access=false" in cs
+    for role in sorted(ROLE_READ_ONLY):
+        a, _ = _argv("codex", role)
+        assert a[a.index("-s") + 1] == "read-only"
+        assert not any("network_access" in x for x in a)
+
+
+def test_agy_plan_reviewer_is_plan_mode():
+    a, _ = _argv("agy", "plan_reviewer")
+    assert a[a.index("--mode") + 1] == "plan" and "--sandbox" not in a
+    assert _settings(a) == {"permissions": {"allow": []}}
+
+
+CAPS = {"read_only", "worktree_edits", "network_off", "per_run_grants"}
+
+
+def test_capabilities_shape_and_values():
+    for cli in ("claude", "codex", "agy"):
+        caps = get_adapter(cli).capabilities()
+        assert set(caps) == CAPS and all(isinstance(v, bool) for v in caps.values())
+    assert all(get_adapter("codex").capabilities().values())
+    assert all(get_adapter("claude").capabilities().values())
+    agy = get_adapter("agy").capabilities()
+    assert agy["network_off"] is False
+    assert agy["read_only"] and agy["worktree_edits"] and agy["per_run_grants"]
+
+
+def test_can_enforce_per_role():
+    for cli in ("claude", "codex", "agy"):
+        ad = get_adapter(cli)
+        for role in ALL_ROLES:
+            assert ad.can_enforce(role) is True, (cli, role)
+
+
+def test_can_enforce_follows_capabilities():
+    from lemma.adapters.base import Adapter
+
+    class NoEdits(Adapter):
+        def capabilities(self):
+            return {"read_only": True, "worktree_edits": False,
+                    "network_off": True, "per_run_grants": True}
+
+    class NoReadOnly(Adapter):
+        def capabilities(self):
+            return {"read_only": False, "worktree_edits": True,
+                    "network_off": True, "per_run_grants": True}
+
+    for role in ROLE_EDIT:
+        assert NoEdits().can_enforce(role) is False
+        assert NoReadOnly().can_enforce(role) is True
+    for role in ROLE_READ_ONLY:
+        assert NoEdits().can_enforce(role) is True
+        assert NoReadOnly().can_enforce(role) is False
+    assert NoEdits().can_enforce("unknown_role") is False
 
 
 def test_unknown_cli():
