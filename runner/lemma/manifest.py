@@ -244,6 +244,21 @@ def validate(data):
             problems.append("lineup.%s is missing or not an object" % tid)
             continue
         _check_lineup_task(tid, t, entry, problems, degraded)
+    if degraded:
+        fams = {lead.get("family")} if isinstance(lead, dict) else set()
+        for entry in lineup.values():
+            if not isinstance(entry, dict):
+                continue
+            groups = [entry.get("builder"), entry.get("test_writer")]
+            if isinstance(entry.get("reviewers"), dict):
+                groups += list(entry["reviewers"].values())
+            for slots in groups:
+                for sl in slots if isinstance(slots, list) else []:
+                    if isinstance(sl, dict):
+                        fams.add(sl.get("family"))
+        if len(fams) > 1:
+            problems.append("degraded requires a single family, got %s"
+                            % ", ".join(sorted(str(f) for f in fams)))
     final = lineup.get("_final")
     if not isinstance(final, dict) or "test_writer" not in final:
         problems.append("lineup._final.test_writer is required")

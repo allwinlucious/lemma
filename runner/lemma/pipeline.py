@@ -80,8 +80,8 @@ class TaskPipeline:
         before the call, so a failed attempt's partial edits never reach a commit.
         """
         key = role if persona is None else "%s:%s" % (role, persona)
-        if author_family is None:
-            excluded = set()
+        if author_family is None or self.m.get("degraded") is True:
+            excluded = set()  # degraded: a single family, no cross-family check
         elif isinstance(author_family, str):
             excluded = {author_family}
         else:
@@ -194,6 +194,8 @@ class TaskPipeline:
         base = gitops.head(self.repo, self.run_branch)
         gitops.add_worktree(self.repo, wt, branch, base)
         self.store.set_task(tid, state="testing", base_sha=base, head_sha=None, rounds=0)
+        if self.m.get("degraded") is True:
+            self._note(tid, "degraded: no cross-family check")
         builders = lineup["builder"]
         _, writer = self.call_slot(tid, "test_writer", None, lineup["test_writer"], wt,
                                    render("test_writer", test_spec=task.get("test_spec", ""),

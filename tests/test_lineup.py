@@ -182,3 +182,19 @@ def test_result_validates_as_manifest(make_manifest):
     solo = [model("claude-opus-5-5", "claude", "claude")]
     r = lineup.propose(tasks, LEAD, solo, SCORES, cfg(), yes)
     assert manifest.validate(_manifest(make_manifest, r, tasks)) == []
+
+
+def test_reviewers_spread_across_families():
+    r = lineup.propose([task(risk="high")], LEAD, AVAIL, SCORES, cfg(), yes)
+    fams = {v[0]["family"] for v in r["lineup"]["T1"]["reviewers"].values()}
+    assert fams == {"claude", "gemini"}
+    two = [m for m in AVAIL if m.family != "gemini"]
+    r = lineup.propose([task(risk="high")], LEAD, two, SCORES, cfg(), yes)
+    assert {s["family"] for v in r["lineup"]["T1"]["reviewers"].values() for s in v} == {"claude"}
+
+
+def test_banned_models_and_families_are_noted():
+    r = lineup.propose([task()], LEAD, AVAIL, SCORES,
+                       cfg(ban_models=["gpt-6.2-sol"], ban_families=["gemini"]), yes)
+    assert any("gpt-6.2-sol" in n and "banned" in n for n in r["notes"])
+    assert any("gemini-4-neon" in n and "banned" in n for n in r["notes"])

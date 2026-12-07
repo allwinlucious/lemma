@@ -72,8 +72,10 @@ class _Proposer:
         for m in sorted(available, key=lambda m: (m.cli, m.id)):
             if not m.family:
                 self.note("%s (%s): unknown family, not used" % (m.id, m.cli))
-            elif m.id in banned_models or m.base in banned_models or m.family in banned_fams:
-                continue
+            elif m.id in banned_models or m.base in banned_models:
+                self.note("%s (%s): banned model, not used" % (m.id, m.cli))
+            elif m.family in banned_fams:
+                self.note("%s (%s): banned family %s, not used" % (m.id, m.cli, m.family))
             else:
                 usable.append(m)
         self.models = usable
@@ -98,9 +100,11 @@ class _Proposer:
         return self._score_cache[key]
 
     def pick(self, role: str, ok: Callable[[ModelInfo], bool], effort: Callable[[ModelInfo], str],
-             label: str, same_family: bool = False) -> List[dict]:
+             label: str, same_family: bool = False, spread: Optional[set] = None) -> List[dict]:
         """Primary + up to FALLBACKS slots for role; every slot passes ok. same_family keeps
-        the fallbacks in the primary's family (builder: reviewers stay independent of it)."""
+        the fallbacks in the primary's family (builder: reviewers stay independent of it).
+        spread: families already used by earlier primaries of this panel; the primary
+        (unless pinned) prefers a family not in it. Fallbacks keep the score order."""
         cands = [m for m in self.models if self.can_enforce(m.cli, role)]
         if not cands:
             raise LineupError("%s: no available model's CLI can enforce the %s role"
@@ -122,6 +126,11 @@ class _Proposer:
         if not chosen:
             raise LineupError("%s: no model keeps family independence for the %s role"
                               % (label, role))
+        if spread and not pinned:
+            fresh = [m for m in chosen if m.family not in spread]
+            if fresh:
+                chosen.remove(fresh[0])
+                chosen.insert(0, fresh[0])
         if same_family and not self.degraded:
             chosen = [m for m in chosen if m.family == chosen[0].family]
         chosen = chosen[:1 + FALLBACKS]
@@ -162,9 +171,12 @@ def propose(tasks: List[dict], lead: dict, available: List[ModelInfo], scores: d
             return step_up_effort(beff, target, m.efforts)
 
         panels[tid] = panel_for(t)
-        reviewers = {persona: p.pick(_reviewer_role(persona), indep, stepped,
-                                     "lineup.%s.reviewers.%s" % (tid, persona))
-                     for persona in panels[tid]}
+        reviewers = {}
+        used: set = set()
+        for persona in panels[tid]:
+            reviewers[persona] = p.pick(_reviewer_role(persona), indep, stepped,
+                                        "lineup.%s.reviewers.%s" % (tid, persona), spread=used)
+            used.add(reviewers[persona][0]["family"])
         lineup[tid] = {"test_writer": writer, "builder": builder, "reviewers": reviewers}
     top = max((RISKS.index(t["risk"]) for t in tasks), default=RISKS.index("routine"))
     final_target = efforts[RISKS[top]]

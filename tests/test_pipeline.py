@@ -28,7 +28,7 @@ def review(verdict, text="looks fine"):
 
 class Run:
     def __init__(self, make_manifest, repo, fake_path, monkeypatch, scenario,
-                 panel=("requirements_logic",), lineup=None):
+                 panel=("requirements_logic",), lineup=None, extra=None):
         task = {"id": "T1", "title": "first", "depends_on": [], "requirements": ["R1"],
                 "risk": "routine", "brief": "make feature.txt say ok", "test_spec": "spec",
                 "panel": list(panel)}
@@ -38,7 +38,8 @@ class Run:
               "reviewers": {p: [CLAUDE] for p in panel}}
         lu.update(lineup or {})
         self.m = make_manifest(repo=str(repo), checks=[{"name": "acc", "cmd": "sh tests/acc.sh"}],
-                               tasks=[task], lineup={"T1": lu, "_final": {"test_writer": [CODEX]}})
+                               tasks=[task], lineup={"T1": lu, "_final": {"test_writer": [CODEX]}},
+                               **(extra or {}))
         env = fake_path(scenario)
         for k, v in env.items():
             monkeypatch.setenv(k, v)
@@ -404,3 +405,12 @@ def test_pipeline_fills_default_limits(make_manifest, tmp_path):
     pipe = TaskPipeline(m, None, None, tmp_path)
     assert pipe.timeout == 1800
     assert pipe.limits["task_rounds"] == 2 and pipe.limits["verdict_retries"] == 1
+
+
+def test_degraded_single_family_runs_to_merged(make_manifest, repo, fake_path, monkeypatch):
+    claude_tw = {"cli": "claude", "write": {"tests/acc.sh": ACC}, "stdout": "wrote tests"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [claude_tw, build(cli="claude"), review("APPROVE")],
+            lineup={"test_writer": [CLAUDE], "builder": [CLAUDE]}, extra={"degraded": True})
+    assert r.execute() == "merged"
+    assert "degraded: no cross-family check" in r.task()["notes"]

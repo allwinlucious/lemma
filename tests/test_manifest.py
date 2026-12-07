@@ -255,6 +255,10 @@ def test_degraded_skips_independence_and_must_be_bool(make_manifest):
     m["lineup"]["_final"]["test_writer"][0]["family"] = "claude"
     assert has(validate(m), "independence")
     m["degraded"] = True
+    assert has(validate(m), "degraded requires a single family")
+    for slot in ([m["lead"], m["lineup"]["T1"]["builder"][0], m["lineup"]["_final"]["test_writer"][0]]
+                 + m["lineup"]["T1"]["reviewers"]["requirements_logic"]):
+        slot["family"] = "gpt"
     assert validate(m) == []
     m["degraded"] = False
     assert has(validate(m), "independence")
