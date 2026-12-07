@@ -47,10 +47,13 @@ def test_agy_effort_suffix_replaced():
     assert a[a.index("--mode") + 1] == "accept-edits"
     assert "--sandbox" in a
     assert a[a.index("--print-timeout") + 1] == "60s"
-    assert json.loads(a[a.index("--settings") + 1]) == {"permissions": {"allow": ["command(*)"]}}
+    # host smoke (1.5.25): a command(...) allow rule runs commands outside the sandbox
+    assert json.loads(a[a.index("--settings") + 1]) == {
+        "permissions": {"allow": []}, "toolPermission": "proceed-in-sandbox"}
     r, _ = _argv("agy", "reviewer", slot)
     assert r[r.index("--mode") + 1] == "plan" and "--sandbox" not in r
-    assert json.loads(r[r.index("--settings") + 1]) == {"permissions": {"allow": []}}
+    # host smoke: without a read rule, reading a diff outside cwd is auto-denied
+    assert json.loads(r[r.index("--settings") + 1]) == {"permissions": {"allow": ["read_file(/)"]}}
     plain, _ = _argv("agy", "reviewer", dict(SLOT, model="gemini-3"))
     assert plain[plain.index("--model") + 1] == "gemini-3"
 
@@ -138,7 +141,7 @@ def test_codex_edit_role_network_off():
 def test_agy_plan_reviewer_is_plan_mode():
     a, _ = _argv("agy", "plan_reviewer")
     assert a[a.index("--mode") + 1] == "plan" and "--sandbox" not in a
-    assert _settings(a) == {"permissions": {"allow": []}}
+    assert _settings(a) == {"permissions": {"allow": ["read_file(/)"]}}
 
 
 CAPS = {"read_only", "worktree_edits", "network_off", "per_run_grants"}
@@ -152,14 +155,17 @@ def test_capabilities_shape_and_values():
     assert all(get_adapter("claude").capabilities().values())
     agy = get_adapter("agy").capabilities()
     assert agy["network_off"] is False
-    assert agy["read_only"] and agy["worktree_edits"] and agy["per_run_grants"]
+    # host smoke (1.5.25): sandboxed shell could still write to $TMPDIR, ~/Library/Caches
+    assert agy["worktree_edits"] is False
+    assert agy["read_only"] and agy["per_run_grants"]
 
 
 def test_can_enforce_per_role():
     for cli in ("claude", "codex", "agy"):
         ad = get_adapter(cli)
         for role in ALL_ROLES:
-            assert ad.can_enforce(role) is True, (cli, role)
+            want = not (cli == "agy" and role in ROLE_EDIT)
+            assert ad.can_enforce(role) is want, (cli, role)
 
 
 def test_can_enforce_follows_capabilities():

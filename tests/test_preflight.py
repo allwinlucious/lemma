@@ -16,9 +16,19 @@ def _disc():
             "agy": (ok, [_mi("agy", "gemini-3-high", "gemini-3")])}
 
 
+def claude_test_writers(m):
+    """agy cannot enforce edit roles (worktree_edits False): task test writers go to claude,
+    the final one (family must differ from the claude lead) to codex."""
+    for key, entry in m["lineup"].items():
+        tw = (("codex", "gpt-6.2-astra", "gpt") if key == "_final"
+              else ("claude", "opus", "claude"))
+        entry["test_writer"] = [{"cli": tw[0], "model": tw[1], "effort": "high", "family": tw[2]}]
+    return m
+
+
 def _m(make_manifest, repo, **kw):
     kw.setdefault("checks", [{"name": "unit", "cmd": "sh -c true"}])
-    return make_manifest(repo=str(repo), **kw)
+    return claude_test_writers(make_manifest(repo=str(repo), **kw))
 
 
 def test_clean_preflight_is_empty(make_manifest, repo):

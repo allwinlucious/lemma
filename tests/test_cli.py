@@ -8,6 +8,7 @@ from lemma import cli, gitops
 from lemma.manifest import manifest_hash
 from lemma.state import StateStore
 
+from test_preflight import claude_test_writers
 from test_scheduler import AGY, CHECK, CLAUDE, CODEX, final_tw, git, ok_task
 
 
@@ -304,9 +305,9 @@ def test_cli_lineup_bad_draft_exits_2(tmp_path, capsys):
 
 
 def _preflight_manifest(make_manifest, repo, tmp_path):
-    # default lineup: agy gemini-3, codex gpt-6.2-astra, claude opus
-    return write(tmp_path, make_manifest(repo=str(repo),
-                                         checks=[{"name": "unit", "cmd": "sh -c true"}]))
+    # lineup: codex gpt-6.2-astra builder, claude opus test writers, reviewers and lead
+    return write(tmp_path, claude_test_writers(make_manifest(
+        repo=str(repo), checks=[{"name": "unit", "cmd": "sh -c true"}])))
 
 
 def test_cli_preflight_clean_and_failing(make_manifest, repo, tmp_path, capsys):

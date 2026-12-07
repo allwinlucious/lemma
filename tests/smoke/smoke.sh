@@ -60,10 +60,11 @@ m = {
     "lineup": {
         "T1": {
             "builder": [slot("codex", codex, "gpt")],
-            "test_writer": [slot("agy", agy, "gemini")],
-            "reviewers": {"requirements_logic": [slot("claude", claude, "claude")]},
+            # agy cannot enforce edit roles (worktree_edits False, see README): it reviews
+            "test_writer": [slot("claude", claude, "claude")],
+            "reviewers": {"requirements_logic": [slot("agy", agy, "gemini")]},
         },
-        "_final": {"test_writer": [slot("agy", agy, "gemini")]},
+        "_final": {"test_writer": [slot("codex", codex, "gpt")]},
     },
 }
 with open(path, "w") as f:

@@ -2,8 +2,15 @@ from __future__ import annotations
 
 # Verified against agy 1.5.25: -p, --model, --print-timeout, --mode (plan|accept-edits),
 # --settings, --sandbox. (agy also has --dangerously-skip-permissions; never used.)
-# Read-only: --mode plan with allow []. Edit: --mode accept-edits --sandbox. agy has no
-# network switch, so network_off is False.
+# Read-only: --mode plan, allow [read_file(/)] (rule syntax from the 1.5.25 binary: without it
+# headless plan mode auto-denies reading a diff outside cwd by absolute path and the run ends
+# with no output). Edit: --mode accept-edits --sandbox, allow [] and
+# toolPermission proceed-in-sandbox (shell commands auto-run inside the terminal sandbox; a
+# command(...) allow rule runs the command OUTSIDE the sandbox, so none is given).
+# Host smoke (tests/smoke/enforce.sh, 1.5.25): even sandboxed, shell commands could write to
+# $TMPDIR and ~/Library/Caches (outside the worktree; /Users/Shared was blocked) and no
+# setting was found to narrow that, so worktree_edits is False: agy edit slots are
+# unavailable. agy has no network switch, so network_off is False.
 import json
 import re
 
@@ -21,7 +28,7 @@ class AgyAdapter(Adapter):
     cli = "agy"
 
     def capabilities(self):
-        return {"read_only": True, "worktree_edits": True,
+        return {"read_only": True, "worktree_edits": False,
                 "network_off": False, "per_run_grants": True}
 
     def argv(self, role, slot, cwd, prompt, out_file, timeout_s):
@@ -29,15 +36,15 @@ class AgyAdapter(Adapter):
         if _SUFFIX.search(model):
             model = _SUFFIX.sub("-" + slot["effort"], model)
         read_only = role in ROLE_READ_ONLY
-        allow = [] if read_only else ["command(*)"]
+        settings = {"permissions": {"allow": ["read_file(/)"] if read_only else []}}
+        if not read_only:
+            settings["toolPermission"] = "proceed-in-sandbox"
         if len(prompt.encode("utf-8")) > BIG_PROMPT:
             (cwd / PROMPT_FILE).write_text(prompt)
             prompt = "Read and follow ./%s" % PROMPT_FILE
-            if read_only:
-                allow.append("read(./%s)" % PROMPT_FILE)
         a = ["agy", "-p", prompt, "--model", model, "--print-timeout", "%ds" % timeout_s,
              "--mode", "plan" if read_only else "accept-edits",
-             "--settings", json.dumps({"permissions": {"allow": allow}})]
+             "--settings", json.dumps(settings)]
         if not read_only:
             a.append("--sandbox")
         return a, None
