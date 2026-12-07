@@ -3,30 +3,21 @@ from __future__ import annotations
 
 import shutil
 import tempfile
-import time
 from pathlib import Path
 from typing import Collection, Dict, List, Optional, Tuple
 
 from . import NAME, gitops
-from .adapters import get_adapter
 from .adapters.base import RunResult, RunStatus
-from .families import independent
 from .manifest import limits
 from .prompts import persona_text, render
+from .slots import SlotsExhausted, call_with_fallback
 from .verdict import panel_decision, parse_verdict
 
 SUBMISSION = ".%s-submission.md" % NAME
 EXCLUDE = [SUBMISSION, ".%s-prompt.md" % NAME]
 BLIND = "robustness_blind"
 FINAL = "_final"  # lineup key and call_slot task_id of the final integration gate
-_RETRY_SAME = (RunStatus.RATE_LIMITED, RunStatus.TIMEOUT)  # retried after backoff_s
 EDIT_ROLES = ("test_writer", "builder", "fixer")  # roles that change the task worktree
-
-
-class SlotsExhausted(Exception):
-    def __init__(self, role: str):
-        super().__init__(role)
-        self.role = role
 
 
 class _TaskFailed(Exception):
@@ -78,6 +69,7 @@ class TaskPipeline:
         once at once; a second failure, AUTH_ERROR or a CLI that cannot start moves on.
         In the task worktree an edit role's retry or fallback starts from the commit seen
         before the call, so a failed attempt's partial edits never reach a commit.
+        Every move to a fallback slot is appended to the task state as `swaps`.
         """
         key = role if persona is None else "%s:%s" % (role, persona)
         if author_family is None or self.m.get("degraded") is True:
@@ -86,43 +78,32 @@ class TaskPipeline:
             excluded = {author_family}
         else:
             excluded = set(author_family)
-        reset_to = None
+        before_retry = None
         if role in EDIT_ROLES and Path(cwd) == task_wt(self.m, task_id):
             reset_to = gitops.head(cwd, "HEAD")
-        tried = False
-        for slot in slots:
-            if any(not independent(slot, {"family": f}) for f in excluded):
-                continue
-            adapter = get_adapter(slot["cli"])
-            res = None
-            for attempt in (0, 1):
-                if tried and reset_to is not None:
-                    gitops.git(cwd, "reset", "-q", "--hard", reset_to)
-                    gitops.git(cwd, "clean", "-fdq")
-                tried = True
-                try:
-                    res = adapter.run(self.sup, role, slot, Path(cwd), prompt, self.timeout)
-                except OSError as e:  # CLI missing or not executable: try the next slot
-                    self.store.log(task_id, "%s: %s/%s cannot start: %s"
-                                   % (key, slot["cli"], slot["model"], e))
-                    break
-                if res.status == RunStatus.OK:
-                    st = self.store.load()
-                    # FINAL is not a task: its slots live under state["final"]
-                    entry = st["final"] if task_id == FINAL else st["tasks"][task_id]
-                    entry["slots"] = dict(entry.get("slots") or {}, **{key: slot})
-                    self.store.save(st)
-                    return res, slot
-                if res.status == RunStatus.AUTH_ERROR or attempt == 1:
-                    break
-                self.store.log(task_id, "%s: %s on %s/%s, retrying once"
-                               % (key, res.status.value, slot["cli"], slot["model"]))
-                if res.status in _RETRY_SAME:
-                    time.sleep(self.backoff_s)
-            self.store.log(task_id, "%s: giving up on %s/%s (%s)"
-                           % (key, slot["cli"], slot["model"],
-                              res.status.value if res else "not started"))
-        raise SlotsExhausted(key)
+
+            def before_retry():
+                gitops.git(cwd, "reset", "-q", "--hard", reset_to)
+                gitops.git(cwd, "clean", "-fdq")
+
+        def entry(st: dict) -> dict:  # FINAL is not a task: its slots live under state["final"]
+            return st["final"] if task_id == FINAL else st["tasks"][task_id]
+
+        def record(event: dict) -> None:
+            st = self.store.load()
+            e = entry(st)
+            e["swaps"] = list(e.get("swaps") or []) + [event]
+            self.store.save(st)
+
+        res, slot = call_with_fallback(self.sup, role, persona, slots, cwd, prompt, self.timeout,
+                                       excluded, self.backoff_s, record=record,
+                                       log=lambda m: self.store.log(task_id, m),
+                                       before_retry=before_retry)
+        st = self.store.load()
+        e = entry(st)
+        e["slots"] = dict(e.get("slots") or {}, **{key: slot})
+        self.store.save(st)
+        return res, slot
 
     # --- helpers ---------------------------------------------------------------
 

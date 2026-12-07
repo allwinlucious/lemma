@@ -414,3 +414,14 @@ def test_degraded_single_family_runs_to_merged(make_manifest, repo, fake_path, m
             lineup={"test_writer": [CLAUDE], "builder": [CLAUDE]}, extra={"degraded": True})
     assert r.execute() == "merged"
     assert "degraded: no cross-family check" in r.task()["notes"]
+
+
+def test_fallback_swaps_recorded_in_task_state(make_manifest, repo, fake_path, monkeypatch):
+    a = dict(CODEX, model="gpt-a")
+    b = dict(CODEX, model="gpt-b")
+    limited = {"cli": "codex", "exit": 1, "stderr": "429 rate limit exceeded"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), limited, limited, build(), review("APPROVE")], lineup={"builder": [a, b]})
+    assert r.execute() == "merged"
+    assert r.task()["swaps"] == [{"role": "builder", "persona": None, "from": a, "to": b,
+                                  "reason": "rate_limited"}]
