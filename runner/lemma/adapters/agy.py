@@ -53,10 +53,12 @@ class AgyAdapter(Adapter):
         return r, r.exit_code == 0 and "sign in" not in (r.stdout + r.stderr).lower()
 
     def signed_in(self, sup):
-        return self._list(sup)[1]
+        self._cached = self._list(sup)  # models() reuses it: one `agy models` per discovery
+        return self._cached[1]
 
     def models(self, sup):
-        r, ok = self._list(sup)
+        cached, self._cached = getattr(self, "_cached", None), None
+        r, ok = cached or self._list(sup)
         if not ok:
             return []
         groups = {}

@@ -66,6 +66,9 @@ def fake_path(tmp_path):
         bindir.mkdir(exist_ok=True)
         scen = tmp_path / "scenario.json"
         scen.write_text(json.dumps(scenario))
+        idx = Path(str(scen) + ".idx")  # fresh step counter per scenario
+        if idx.exists():
+            idx.unlink()
         log = tmp_path / "fake.log"
         # control vars are baked into the shim: goldfish envs are allowlisted and drop them
         for name in ("claude", "codex", "agy"):

@@ -48,4 +48,5 @@ class CodexAdapter(Adapter):
         return [self.make_model(
             row["slug"], row["slug"],
             [lv["effort"] for lv in row.get("supported_reasoning_levels", [])],
-            row.get("display_name", ""), row.get("description", "")) for row in rows]
+            row.get("display_name", ""), row.get("description", "")) for row in rows
+                if row.get("visibility") != "hide"]
