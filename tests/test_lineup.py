@@ -198,3 +198,29 @@ def test_banned_models_and_families_are_noted():
                        cfg(ban_models=["gpt-6.2-sol"], ban_families=["gemini"]), yes)
     assert any("gpt-6.2-sol" in n and "banned" in n for n in r["notes"])
     assert any("gemini-4-neon" in n and "banned" in n for n in r["notes"])
+
+
+def _real_can_enforce(cli, role):
+    from lemma.adapters import get_adapter
+    return get_adapter(cli).can_enforce(role)
+
+
+def test_real_agy_never_fills_edit_slots():
+    # agy 1.5.25 cannot keep edits inside the worktree (worktree_edits False); its argv for
+    # edit roles is kept for re-enabling once a later agy can.
+    r = lineup.propose([task(risk="high")], LEAD, AVAIL, SCORES, cfg(), _real_can_enforce)
+    for key, e in r["lineup"].items():
+        edit = list(e["test_writer"]) + list(e.get("builder", []))
+        assert all(s["cli"] != "agy" for s in edit), key
+    assert any(s["cli"] == "agy" for s in slots_of(r["lineup"]["T1"]))  # still reviews
+
+
+def test_one_family_can_edit_is_degraded_with_cross_family_reviewers():
+    avail = [model("claude-opus-5-5", "claude", "claude"),
+             model("gemini-4-neon", "agy", "gemini")]
+    r = lineup.propose([task(risk="routine")], LEAD, avail, SCORES, cfg(), _real_can_enforce)
+    e = r["lineup"]["T1"]
+    assert r["degraded"] is True and lineup.SINGLE_FAMILY_NOTE in r["notes"]
+    assert e["builder"][0]["cli"] == "claude" and e["test_writer"][0]["cli"] == "claude"
+    assert all(s[0]["family"] == "gemini" for s in e["reviewers"].values())
+    assert r["lineup"]["_final"]["test_writer"][0]["cli"] == "claude"

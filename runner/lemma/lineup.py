@@ -79,7 +79,12 @@ class _Proposer:
             else:
                 usable.append(m)
         self.models = usable
-        self.degraded = len({m.family for m in usable}) == 1
+        # degraded when at most one family can fill the edit roles (builder, test writer):
+        # then the test writer cannot be independent of the builder. Reviewers still prefer
+        # another family when one is available (pick's avoid).
+        editors = {m.family for m in usable
+                   if can_enforce(m.cli, "builder") and can_enforce(m.cli, "test_writer")}
+        self.degraded = len(editors) <= 1
         if self.degraded:
             self.note(SINGLE_FAMILY_NOTE)
 
@@ -100,11 +105,13 @@ class _Proposer:
         return self._score_cache[key]
 
     def pick(self, role: str, ok: Callable[[ModelInfo], bool], effort: Callable[[ModelInfo], str],
-             label: str, same_family: bool = False, spread: Optional[set] = None) -> List[dict]:
+             label: str, same_family: bool = False, spread: Optional[set] = None,
+             avoid: Optional[str] = None) -> List[dict]:
         """Primary + up to FALLBACKS slots for role; every slot passes ok. same_family keeps
         the fallbacks in the primary's family (builder: reviewers stay independent of it).
         spread: families already used by earlier primaries of this panel; the primary
-        (unless pinned) prefers a family not in it. Fallbacks keep the score order."""
+        (unless pinned) prefers a family not in it. Fallbacks keep the score order.
+        avoid: when degraded (ok accepts every family), slots of this family go last."""
         cands = [m for m in self.models if self.can_enforce(m.cli, role)]
         if not cands:
             raise LineupError("%s: no available model's CLI can enforce the %s role"
@@ -131,6 +138,8 @@ class _Proposer:
             if fresh:
                 chosen.remove(fresh[0])
                 chosen.insert(0, fresh[0])
+        if self.degraded and avoid is not None:
+            chosen.sort(key=lambda m: m.family == avoid)  # stable: score order otherwise
         if same_family and not self.degraded:
             chosen = [m for m in chosen if m.family == chosen[0].family]
         chosen = chosen[:1 + FALLBACKS]
@@ -165,7 +174,8 @@ def propose(tasks: List[dict], lead: dict, available: List[ModelInfo], scores: d
                          same_family=True)
         bfam, beff = builder[0]["family"], builder[0]["effort"]
         indep = p.other_family(bfam)
-        writer = p.pick("test_writer", indep, clamped, "lineup.%s.test_writer" % tid)
+        writer = p.pick("test_writer", indep, clamped, "lineup.%s.test_writer" % tid,
+                        avoid=bfam)
 
         def stepped(m, target=target, beff=beff):
             return step_up_effort(beff, target, m.efforts)
@@ -175,12 +185,14 @@ def propose(tasks: List[dict], lead: dict, available: List[ModelInfo], scores: d
         used: set = set()
         for persona in panels[tid]:
             reviewers[persona] = p.pick(_reviewer_role(persona), indep, stepped,
-                                        "lineup.%s.reviewers.%s" % (tid, persona), spread=used)
+                                        "lineup.%s.reviewers.%s" % (tid, persona), spread=used,
+                                        avoid=bfam)
             used.add(reviewers[persona][0]["family"])
         lineup[tid] = {"test_writer": writer, "builder": builder, "reviewers": reviewers}
     top = max((RISKS.index(t["risk"]) for t in tasks), default=RISKS.index("routine"))
     final_target = efforts[RISKS[top]]
     lineup["_final"] = {"test_writer": p.pick(
         "test_writer", p.other_family(lead["family"]),
-        lambda m: clamp_effort(final_target, m.efforts), "lineup._final.test_writer")}
+        lambda m: clamp_effort(final_target, m.efforts), "lineup._final.test_writer",
+        avoid=lead["family"])}
     return {"lineup": lineup, "panels": panels, "degraded": p.degraded, "notes": p.notes}

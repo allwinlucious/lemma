@@ -116,3 +116,11 @@ def test_check_relative_script(make_manifest, repo):
     (repo / "ci").mkdir()
     (repo / "ci" / "test.sh").write_text("#!/bin/sh\n")
     assert _ck(make_manifest, repo, "./ci/test.sh") == []
+
+
+def test_real_agy_edit_slot_rejected(make_manifest, repo):
+    m = _m(make_manifest, repo)
+    m["lineup"]["T1"]["test_writer"] = [{"cli": "agy", "model": "gemini-3-high",
+                                         "effort": "high", "family": "gemini"}]
+    p = preflight(m, None, _disc())
+    assert any("agy cannot enforce the test_writer role" in x for x in p)

@@ -10,7 +10,7 @@ Status: local mode works now. Remote mode (push, pull requests, CI as the gate) 
 
 - Python 3 (standard library only).
 - git.
-- At least two supported model CLIs, each signed in. Two families are enough for full independence.
+- At least two supported model CLIs, each signed in. Two families are enough for full independence, if both can do editing work. Antigravity (agy) 1.5.25 cannot keep edits inside the worktree, so Lemma uses it only for read-only roles (reviewers, lead questions). A Claude Code + agy setup therefore runs degraded: one family writes both tests and code, and reviewers still come from the other family.
 
 ## Install
 
