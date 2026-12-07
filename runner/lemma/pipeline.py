@@ -49,9 +49,22 @@ def _bullets(items: List[str]) -> str:
     return "\n".join("- %s" % i for i in items) or "(none)"
 
 
-def _remove_check_tree(tmp: Path) -> List[str]:
+def _remove_check_tree(tmp: Path) -> str:
     errors = []
+    error_count = 0
     retried = set()
+
+    def record_error(name, exc):
+        nonlocal error_count
+        error_count += 1
+        if len(errors) < 5:
+            errors.append("%s: %s" % (name, exc))
+
+    def make_writable(path):
+        if os.chmod in os.supports_follow_symlinks:
+            os.chmod(path, 0o700, follow_symlinks=False)
+        elif not path.is_symlink():
+            os.chmod(path, 0o700)
 
     def onerror(func, name, exc_info):
         exc = exc_info[1]
@@ -62,25 +75,27 @@ def _remove_check_tree(tmp: Path) -> List[str]:
             try:
                 # Unlinking a file needs write permission on its parent.
                 if path != tmp:
-                    os.chmod(path.parent, 0o700, follow_symlinks=False)
+                    make_writable(path.parent)
                 if func in (os.unlink, os.rmdir):
                     func(name)
                 elif func in (os.open, os.scandir, os.lstat):
-                    os.chmod(path, 0o700, follow_symlinks=False)
+                    make_writable(path)
                     shutil.rmtree(name, onerror=onerror)
                 else:
                     raise exc
                 return
-            except OSError as retry_exc:
+            except Exception as retry_exc:
                 exc = retry_exc
         if not isinstance(exc, FileNotFoundError):
-            errors.append("%s: %s" % (name, exc))
+            record_error(name, exc)
 
     try:
         shutil.rmtree(str(tmp), onerror=onerror)
-    except OSError as exc:
-        errors.append(str(exc))
-    return errors
+    except Exception as exc:
+        record_error(tmp, exc)
+    if error_count > len(errors):
+        errors.append("%d more cleanup errors" % (error_count - len(errors)))
+    return "\n".join(errors)
 
 
 class TaskPipeline:
@@ -190,15 +205,16 @@ class TaskPipeline:
                     failures.append("$ %s\n%s\n%s" % (c["cmd"], r.stdout, r.stderr))
         finally:
             if tmp is not None:
-                errors = _remove_check_tree(Path(tmp))
-                if errors:
+                cleanup_error = _remove_check_tree(Path(tmp))
+                if cleanup_error:
                     self.store.log(task_id, "could not remove check directory %s: %s"
-                                   % (tmp, "\n".join(errors)))
+                                   % (tmp, cleanup_error))
             if made:
                 try:
                     root.rmdir()
-                except OSError as exc:
-                    if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+                except Exception as exc:
+                    if not isinstance(exc, OSError) or exc.errno not in (
+                            errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
                         self.store.log(task_id, "could not remove check root %s: %s" % (root, exc))
         if failures and notice:
             failures.insert(0, notice)

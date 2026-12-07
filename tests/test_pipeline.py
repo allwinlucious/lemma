@@ -1,5 +1,7 @@
 import json
 import os
+import shlex
+import sys
 from pathlib import Path
 
 import pytest
@@ -523,6 +525,8 @@ def check_pipeline(make_manifest, repo, tmp_path):
 
 def test_checks_fresh_tmpdir_removed(check_pipeline, repo):
     """R3: Checks in a batch share a private directory, including on a failed batch."""
+    mode_check = ('import os, stat; path = os.environ["TMPDIR"]; '
+                  'assert stat.S_IMODE(os.stat(path).st_mode) == 0o700')
     root = repo / ".lemma-tmp"
     root.mkdir()
     keep = root / "existing"
@@ -530,7 +534,8 @@ def test_checks_fresh_tmpdir_removed(check_pipeline, repo):
     dirs = []
     for status in (0, 1):
         check_pipeline.m["checks"] = [
-            {"name": "create", "cmd": 'test "$(stat -c %a "$TMPDIR")" = 700 && touch "$TMPDIR/first"'},
+            {"name": "create", "cmd": '%s -E -c %s && touch "$TMPDIR/first"'
+             % (shlex.quote(sys.executable), shlex.quote(mode_check))},
             {"name": "observe", "cmd": 'test -f "$TMPDIR/first" && echo "$TMPDIR" > observed'},
             {"name": "result", "cmd": "exit %d" % status},
         ]
