@@ -373,3 +373,17 @@ def test_errored_fixer_attempts_leave_no_edits(make_manifest, repo, fake_path, m
     assert "junk.txt" not in r.run_files()
     assert r.show("docs.txt") == "documented"
     assert r.show("feature.txt") == "ok"
+
+
+def test_acceptance_tests_passing_early_is_recorded(make_manifest, repo, fake_path, monkeypatch):
+    early = {"cli": "agy", "write": {"tests/acc.sh": "exit 0\n"}, "stdout": "wrote tests"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [early, build(), review("APPROVE")])
+    assert r.execute() == "merged"
+    assert r.task()["acc_passed_early"] is True
+
+
+def test_acceptance_tests_failing_first_is_not_flagged(make_manifest, repo, fake_path,
+                                                       monkeypatch):
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build(), review("APPROVE")])
+    assert r.execute() == "merged"
+    assert r.task()["acc_passed_early"] is False

@@ -206,7 +206,9 @@ class TaskPipeline:
         self.store.set_task(tid, acceptance_files=acc)
         if not acc:
             raise _TaskFailed("test-writer produced no acceptance tests")
-        if self._checks(wt)[0]:
+        early = self._checks(wt)[0]
+        self.store.set_task(tid, acc_passed_early=early)  # then a pass proves nothing
+        if early:
             self._note(tid, "acceptance tests passed before implementation")
 
         # 2. building

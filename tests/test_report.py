@@ -65,3 +65,12 @@ def test_report_shows_manual_merge_command_when_left(make_manifest, tmp_path):
     assert cmd in summary
     assert "manual" in summary
     assert cmd in text.split("## Left behind")[1]
+
+
+def test_report_tests_passing_before_implementation_is_unproven(make_manifest, tmp_path):
+    m = two_tasks(make_manifest)
+    st = state(t1="merged", t2="merged", result="complete")
+    st["tasks"]["T1"]["acc_passed_early"] = True
+    text = write_report(m, st, tmp_path).read_text()
+    assert rows(text, "R1")[0].endswith("| unproven (tests passed before implementation) |")
+    assert rows(text, "R2")[0].endswith("| proven |")

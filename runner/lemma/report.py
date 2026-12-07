@@ -65,10 +65,12 @@ def write_report(manifest: dict, state: dict, run_dir: Path) -> Path:
             if r["id"] not in (t.get("requirements") or []):
                 continue
             st = tasks.get(t["id"]) or {}
-            proven = st.get("state") == "merged" and gate_passed
+            if st.get("acc_passed_early"):
+                status = "unproven (tests passed before implementation)"
+            else:
+                status = "proven" if st.get("state") == "merged" and gate_passed else "unproven"
             out.append("| %s |" % " | ".join(_cell(c) for c in (
-                r["id"], t["id"], ", ".join(st.get("acceptance_files") or []),
-                "proven" if proven else "unproven")))
+                r["id"], t["id"], ", ".join(st.get("acceptance_files") or []), status)))
     out.append("")
 
     out += ["## Degraded", "", "None: v1 fails a review rather than lose independence.", ""]
