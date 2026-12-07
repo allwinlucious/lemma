@@ -40,7 +40,7 @@ Write `$RUN/plan.md` section by section. Show each section and get the user's OK
 
 ## 3. Lineup
 
-1. `"$LEMMA" discover > "$RUN/discovered.json"`. Show which CLIs are installed and signed in. If none besides yours is signed in, tell the user Lemma needs at least one other CLI (the run would be degraded to a single family otherwise).
+1. `"$LEMMA" discover > "$RUN/discovered.json"`. Show which CLIs are installed and signed in. If none besides yours is signed in, tell the user Lemma needs at least one other CLI (otherwise the run is degraded: one family does all writing, tests and code).
 2. Identify yourself (the lead) in that output: your CLI, the model you are running as, its family; pick your effort (normally `high`). Lead slot: `{"cli", "model", "effort", "family"}`.
 3. `"$LEMMA" scores --need <model base names from discover>`. It refreshes the LiveBench snapshot by itself when it is stale or a model is unscored, and prints only `release`, `origin` and `fetched`: note them for the approval. Ranking is done by `lineup`, not by you.
 4. Write `$RUN/draft.json`:
@@ -60,7 +60,7 @@ Write `$RUN/plan.md` section by section. Show each section and get the user's OK
    - Exit 0: stdout has `degraded`, `notes` and `scores`. Read `$RUN/run.json` for `lineup`, the panels, `ponytail`, `merge`, `limits`.
    - Exit 1: stdout `{"error": ...}`: no lineup is possible (e.g. no usable model). Tell the user what is missing.
    - Exit 2: stderr lists what is wrong with the draft. Fix the draft and run again.
-6. Show the lineup: for each task, test writer, builder and each reviewer persona as `cli / model / effort` with the ordered fallbacks, plus `_final` (integration test writer). Show `degraded` (if true: only one family, no cross-family check will happen) and every note (unscored or unknown models, bans). Check it against `<this skill's directory>/../../data/roles.md`.
+6. Show the lineup: for each task, test writer, builder and each reviewer persona as `cli / model / effort` with the ordered fallbacks, plus `_final` (integration test writer). Show `degraded` (if true: one family does all writing, tests and code; reviewers come from another family when one is available) and every note (unscored or unknown models, bans). Check it against `<this skill's directory>/../../data/roles.md`.
 
 ## 4. Plan review (goldfish)
 

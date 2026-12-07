@@ -360,3 +360,29 @@ def test_agy_read_dirs_resolved(tmp_path):
     link.symlink_to(real)
     a, _ = _argv_rd("agy", "reviewer", [link])
     assert _settings(a) == {"permissions": {"allow": ["read_file(%s)" % real.resolve()]}}
+
+
+def test_tracked_lemma_tmp_dir_is_left_alone(tmp_path, fake_path):
+    env = fake_path([{"cli": "codex", "stdout": "ok"}])
+    cwd = _cwd(tmp_path)
+    (cwd / ".lemma-tmp").mkdir()
+    (cwd / ".lemma-tmp" / "keep.txt").write_text("user file\n")
+    get_adapter("codex").run(EnvSup(env), "builder", SLOT, cwd, "p", 30)
+    assert (cwd / ".lemma-tmp" / "keep.txt").read_text() == "user file\n"
+
+
+def test_no_out_dir_leak_when_tmp_setup_fails(tmp_path, fake_path, monkeypatch):
+    import tempfile as tf
+    made = []
+    real = tf.mkdtemp
+
+    def spy(*a, **kw):
+        made.append(real(*a, **kw))
+        return made[-1]
+
+    monkeypatch.setattr("lemma.adapters.base.tempfile.mkdtemp", spy)
+    env = fake_path([{"cli": "codex", "stdout": "ok"}])
+    missing = tmp_path / "no-such-dir"
+    with pytest.raises(OSError):
+        get_adapter("codex").run(EnvSup(env), "builder", SLOT, missing, "p", 30)
+    assert made and not any(Path(d).exists() for d in made)

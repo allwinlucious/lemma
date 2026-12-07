@@ -17,7 +17,7 @@ PANELS = {"trivial": ["requirements_logic"],
           "high": ["requirements_logic", "regression", "robustness_blind", "security",
                    "tests_ci"]}
 FALLBACKS = 2
-SINGLE_FAMILY_NOTE = "single family: no cross-family check"
+SINGLE_FAMILY_NOTE = "one family does all writing (tests and code)"
 
 
 class LineupError(Exception):

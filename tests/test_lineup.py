@@ -121,7 +121,7 @@ def test_single_family_is_degraded_and_flagged():
              model("claude-sonnet-5", "claude", "claude", "mid")]
     r = lineup.propose([task()], LEAD, avail, SCORES, cfg(), yes)
     assert r["degraded"] is True
-    assert "single family: no cross-family check" in r["notes"]
+    assert "one family does all writing (tests and code)" in r["notes"]
     assert r["lineup"]["T1"]["test_writer"][0]["family"] == "claude"
 
 

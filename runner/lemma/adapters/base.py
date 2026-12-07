@@ -101,20 +101,22 @@ class Adapter:
     def run(self, sup: Supervisor, role: str, slot: dict, cwd: Path, prompt: str,
             timeout_s: int, read_dirs: Sequence[Path] = ()) -> RunResult:
         tmp = Path(tempfile.mkdtemp(prefix="lemma-out-"))
-        out_file = tmp / "out.txt"
-        env = goldfish_env(self.cli)
-        gtmp = Path(cwd) / GOLDFISH_TMP
-        if role in ROLE_EDIT:
-            gtmp.mkdir(exist_ok=True)
-            env["TMPDIR"] = str(gtmp)
+        gtmp, made = Path(cwd) / GOLDFISH_TMP, False
         try:
+            out_file = tmp / "out.txt"
+            env = goldfish_env(self.cli)
+            if role in ROLE_EDIT:
+                if not gtmp.exists():
+                    gtmp.mkdir()
+                    made = True  # only a dir we created is removed afterwards
+                env["TMPDIR"] = str(gtmp)
             argv, stdin = self.argv(role, slot, cwd, prompt, out_file, timeout_s,
                                     read_dirs=read_dirs)
             raw = sup.run(argv, cwd, timeout_s, stdin=stdin, env=env, replace_env=True)
             output = self.read_output(raw, out_file)
         finally:
             shutil.rmtree(str(tmp), ignore_errors=True)
-            if role in ROLE_EDIT:
+            if made:
                 shutil.rmtree(str(gtmp), ignore_errors=True)
             self.cleanup(cwd)
         return RunResult(classify_status(raw, output), output, raw)

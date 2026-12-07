@@ -122,7 +122,7 @@ def _check_lineup_task(tid, t, entry, problems, degraded=False):
         writers = _slot_list("lineup.%s.test_writer" % tid, entry["test_writer"], problems)
     else:
         problems.append("lineup.%s.test_writer is missing" % tid)
-    # degraded (single family): independence is relaxed, reported elsewhere
+    # degraded (one family does all writing): independence is relaxed, reported elsewhere
     bfam = builders[0]["family"] if builders and not degraded else None
     for s in writers:
         if s["family"] == bfam:
@@ -245,19 +245,18 @@ def validate(data):
             continue
         _check_lineup_task(tid, t, entry, problems, degraded)
     if degraded:
-        fams = {lead.get("family")} if isinstance(lead, dict) else set()
+        # degraded = one family does all writing: the edit roles (builders, so fixers, and
+        # test writers incl. _final) span exactly one family; lead and reviewers may be any
+        fams = set()
         for entry in lineup.values():
             if not isinstance(entry, dict):
                 continue
-            groups = [entry.get("builder"), entry.get("test_writer")]
-            if isinstance(entry.get("reviewers"), dict):
-                groups += list(entry["reviewers"].values())
-            for slots in groups:
+            for slots in (entry.get("builder"), entry.get("test_writer")):
                 for sl in slots if isinstance(slots, list) else []:
                     if isinstance(sl, dict):
                         fams.add(sl.get("family"))
         if len(fams) > 1:
-            problems.append("degraded requires a single family, got %s"
+            problems.append("degraded requires the edit roles to span one family, got %s"
                             % ", ".join(sorted(str(f) for f in fams)))
     final = lineup.get("_final")
     if not isinstance(final, dict) or "test_writer" not in final:

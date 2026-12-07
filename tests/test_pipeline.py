@@ -413,7 +413,7 @@ def test_degraded_single_family_runs_to_merged(make_manifest, repo, fake_path, m
             [claude_tw, build(cli="claude"), review("APPROVE")],
             lineup={"test_writer": [CLAUDE], "builder": [CLAUDE]}, extra={"degraded": True})
     assert r.execute() == "merged"
-    assert "degraded: no cross-family check" in r.task()["notes"]
+    assert "degraded: one family does all writing (tests and code)" in r.task()["notes"]
 
 
 def test_fallback_swaps_recorded_in_task_state(make_manifest, repo, fake_path, monkeypatch):
@@ -433,7 +433,7 @@ def test_reviewer_may_read_only_the_task_dir_holding_the_diff(make_manifest, rep
     assert r.execute() == "merged"
     argv = r.log("claude")[0]["argv"]
     add = [argv[i + 1] for i, x in enumerate(argv) if x == "--add-dir"]
-    assert len(add) == 1 and os.path.isfile(os.path.join(add[0], "diff-0.patch"))
+    assert len(add) == 1 and os.path.isfile(os.path.join(add[0], "diff.patch"))
     assert not add[0].startswith(str(task_wt(r.m, "T1")))
 
 
@@ -448,3 +448,45 @@ def test_cli_scratch_files_never_committed(make_manifest, repo, fake_path, monke
     files = r.run_files()
     assert ".claude/.cc-writes" not in files
     assert not any(f.startswith(".lemma-tmp/") for f in files)
+
+
+AGY_REV = {"cli": "agy", "model": "gemini-3", "effort": "high", "family": "gemini"}
+CLAUDE_TW = {"cli": "claude", "write": {"tests/acc.sh": ACC}, "stdout": "wrote tests"}
+
+
+def test_degraded_never_lets_builder_family_review_when_another_exists(
+        make_manifest, repo, fake_path, monkeypatch):
+    # claude + agy: claude writes tests and code; the agy reviewer fails, the claude
+    # fallback must not review claude's own work
+    bad = {"cli": "agy", "exit": 1, "stderr": "boom"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [CLAUDE_TW, build(cli="claude"), bad, bad, review("APPROVE")],
+            lineup={"test_writer": [CLAUDE], "builder": [CLAUDE],
+                    "reviewers": {"requirements_logic": [AGY_REV, CLAUDE]}},
+            extra={"degraded": True})
+    r.execute()
+    assert len(r.log("claude")) == 2  # test writer and builder only, no claude review
+
+
+def test_degraded_true_single_family_reviews_itself(make_manifest, repo, fake_path, monkeypatch):
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [CLAUDE_TW, build(cli="claude"), review("APPROVE")],
+            lineup={"test_writer": [CLAUDE], "builder": [CLAUDE],
+                    "reviewers": {"requirements_logic": [CLAUDE]}},
+            extra={"degraded": True})
+    assert r.execute() == "merged"
+    assert len(r.log("claude")) == 3
+
+
+def test_reviewer_read_dir_holds_only_diff_and_submission(make_manifest, repo, fake_path,
+                                                          monkeypatch):
+    fix = {"cli": "codex", "write": {".lemma-submission.md": "fixed\n"}, "stdout": "fixed"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build(), review("CHANGES", "fix it"), fix, review("APPROVE")])
+    assert r.execute() == "merged"
+    for row in r.log("claude"):
+        argv = row["argv"]
+        add = [argv[i + 1] for i, x in enumerate(argv) if x == "--add-dir"]
+        assert len(add) == 1
+        assert sorted(os.listdir(add[0])) == ["diff.patch", "submission.md"]
+        assert os.path.join(add[0], "diff.patch") in row["stdin"]

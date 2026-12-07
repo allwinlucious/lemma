@@ -91,7 +91,8 @@ def write_report(manifest: dict, state: dict, run_dir: Path) -> Path:
     out.append("")
 
     out += ["## Degraded", "",
-            ("Degraded: single family, no cross-family check (independence relaxed)."
+            ("Degraded: one family does all writing (tests and code); reviewers come from "
+             "another family when the lineup has one."
              if manifest.get("degraded") is True else "None."), ""]
 
     p = paths(manifest)

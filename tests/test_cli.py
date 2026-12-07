@@ -459,3 +459,25 @@ def test_bin_lemma_runs_from_any_cwd(tmp_path, make_manifest, repo):
                        timeout=60)
     assert p.returncode == 0, p.stderr
     assert "shadowed" not in p.stderr
+
+
+def test_cli_lineup_claude_plus_agy_is_degraded_and_valid(make_manifest, repo, tmp_path,
+                                                          monkeypatch, capsys):
+    # agy cannot enforce edit roles: claude writes tests and code, agy reviews
+    from lemma.manifest import validate
+    _fresh_cache(tmp_path, monkeypatch, {"claude-opus-5.5": {"coding": 80.0},
+                                         "gemini-4-neon": {"coding": 70.0}})
+    draft = make_manifest(repo=str(repo))
+    del draft["lineup"]
+    del draft["tasks"][0]["panel"]
+    out = tmp_path / "run.json"
+    assert cli.main(["lineup", "--draft", str(write(tmp_path, draft, "draft.json")),
+                     "--out", str(out),
+                     "--discovered", str(_discovered(tmp_path, ("claude", "agy")))]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    run = json.loads(out.read_text())
+    assert printed["degraded"] is True and run["degraded"] is True
+    assert validate(run) == []
+    e = run["lineup"]["T1"]
+    assert {s["cli"] for s in e["builder"] + e["test_writer"]} == {"claude"}
+    assert all(s[0]["cli"] == "agy" for s in e["reviewers"].values())

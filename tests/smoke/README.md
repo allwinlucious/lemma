@@ -136,8 +136,11 @@ Review round 1 (same day):
 - **agy with `TMPDIR` in the worktree**: the sandboxed `touch` into the real `$TMPDIR`
   was now blocked (agy's sandbox follows `TMPDIR`), but the earlier probe also wrote to
   `~/Library/Caches`, so `worktree_edits` stays False.
-- **Lineups.** `degraded` now means at most one family can fill edit roles; reviewers and
-  the final test writer still prefer another family. A claude + agy setup runs degraded.
+- **Lineups.** `degraded` now means one family does all writing: the edit roles (builder,
+  fixer, test writers) span exactly one family; lead and reviewers may be any family and
+  the lineup prefers another one. At run time a reviewer never falls back to the
+  builder's family while its slots offer another family. A claude + agy setup runs
+  degraded (claude writes, agy reviews).
 
 ## Findings
 

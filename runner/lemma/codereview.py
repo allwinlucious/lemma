@@ -30,13 +30,18 @@ def review_branch(repo: Path, base: str, head: str, panel: Union[str, List[str]]
     head_sha = gitops.head(repo, head)
     diff_path = out_dir / "diff.patch"
     diff_path.write_text(gitops.diff(repo, base, head_sha) + "\n", encoding="utf-8")
+    # reviewers may read only this dir (just the diff), not out_dir with other reports
+    review_in = out_dir / "review-input"
+    shutil.rmtree(str(review_in), ignore_errors=True)
+    review_in.mkdir()
+    shutil.copyfile(str(diff_path), str(review_in / "diff.patch"))
     commits = gitops.git(repo, "log", "--format=%h %s", "%s..%s" % (base, head_sha))
     task = "Standalone review of `%s..%s` (%s). Commits:\n%s" % (
         base, head, head_sha[:12], commits or "(none)")
     results, notes = {}, []  # type: Dict[str, dict], List[str]
     with temp_worktree(repo, "review", head_sha) as wt:
         for persona in personas:
-            blind_dir, read_dirs = None, [out_dir]  # the reviewer may read diff.patch's dir
+            blind_dir, read_dirs = None, [review_in]
             if persona == BLIND:  # outside the repo, nothing but the diff
                 blind_dir = Path(tempfile.mkdtemp(prefix="%s-blind-" % NAME))
                 shutil.copyfile(str(diff_path), str(blind_dir / "diff.patch"))
@@ -48,7 +53,7 @@ def review_branch(repo: Path, base: str, head: str, panel: Union[str, List[str]]
                 prompt = render("reviewer", persona=persona_text(persona), task_brief=task,
                                 requirements=NO_PLAN, submission=NO_PLAN,
                                 red_flags="none (no acceptance tests in a standalone review)",
-                                diff_path=str(diff_path))
+                                diff_path=str(review_in / "diff.patch"))
             try:
                 results[persona] = run_persona(sup, role, persona, slots.get(persona, []), cwd,
                                                prompt, timeout_s, [author_family], out_dir,

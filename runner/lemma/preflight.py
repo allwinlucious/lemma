@@ -13,7 +13,7 @@ from lemma.discovery import discover
 from lemma.envpolicy import goldfish_env
 from lemma.scores import normalize
 
-DEGRADED_WARNING = "warning: degraded (single family)"
+DEGRADED_WARNING = "warning: degraded (one family does all writing: tests and code)"
 
 
 def _slots(manifest: dict) -> Iterator[Tuple[str, str, dict]]:

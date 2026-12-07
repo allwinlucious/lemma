@@ -92,7 +92,7 @@ def test_not_git_repo(make_manifest, tmp_path):
 
 def test_degraded_is_warning_only(make_manifest, repo):
     p = preflight(_m(make_manifest, repo, degraded=True), None, _disc())
-    assert p == ["warning: degraded (single family)"]
+    assert p == ["warning: degraded (one family does all writing: tests and code)"]
 
 
 def _ck(make_manifest, repo, cmd):

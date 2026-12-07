@@ -74,12 +74,18 @@ class TaskPipeline:
         Every move to a fallback slot is appended to the task state as `swaps`.
         """
         key = role if persona is None else "%s:%s" % (role, persona)
-        if author_family is None or self.m.get("degraded") is True:
-            excluded = set()  # degraded: a single family, no cross-family check
+        if author_family is None:
+            excluded = set()
         elif isinstance(author_family, str):
             excluded = {author_family}
         else:
             excluded = set(author_family)
+        if self.m.get("degraded") is True and (
+                role in EDIT_ROLES or all(s.get("family") in excluded for s in slots)):
+            # degraded: one family does all writing, so edit roles drop the check; a reviewer
+            # keeps it while its slots offer another family (never review your own work
+            # just because the other family failed), else (true single family) drops it
+            excluded = set()
         before_retry = None
         if role in EDIT_ROLES and Path(cwd) in (task_wt(self.m, task_id), self.run_wt):
             reset_to = gitops.head(cwd, "HEAD")
@@ -178,7 +184,7 @@ class TaskPipeline:
         gitops.add_worktree(self.repo, wt, branch, base)
         self.store.set_task(tid, state="testing", base_sha=base, head_sha=None, rounds=0)
         if self.m.get("degraded") is True:
-            self._note(tid, "degraded: no cross-family check")
+            self._note(tid, "degraded: one family does all writing (tests and code)")
         builders = lineup["builder"]
         _, writer = self.call_slot(tid, "test_writer", None, lineup["test_writer"], wt,
                                    render("test_writer", test_spec=task.get("test_spec", ""),
@@ -242,10 +248,17 @@ class TaskPipeline:
         tid = task["id"]
         diff_path = tdir / ("diff-%s.patch" % tag)
         diff_path.write_text(gitops.diff(wt, base, "HEAD") + "\n", encoding="utf-8")
+        # what a reviewer may read outside the worktree: only this round's diff and
+        # submission, not the task dir with earlier reviewers' reports
+        review_in = tdir / ("reviewer-input-%s" % tag)
+        shutil.rmtree(str(review_in), ignore_errors=True)
+        review_in.mkdir()
+        shutil.copyfile(str(diff_path), str(review_in / "diff.patch"))
+        (review_in / "submission.md").write_text(submission, encoding="utf-8")
         red_flags = self._red_flags(wt, acc_blobs)
         verdicts, reports = {}, []
         for persona in task["panel"]:
-            blind_dir, read_dirs = None, [tdir]  # the reviewer may read the diff's dir
+            blind_dir, read_dirs = None, [review_in]
             if persona == BLIND:  # outside the repo, nothing but the diff
                 blind_dir = Path(tempfile.mkdtemp(prefix="%s-blind-" % NAME))
                 shutil.copyfile(str(diff_path), str(blind_dir / "diff.patch"))
@@ -255,7 +268,8 @@ class TaskPipeline:
             else:
                 cwd, role = wt, "reviewer"
                 prompt = render("reviewer", persona=persona_text(persona), submission=submission,
-                                diff_path=str(diff_path), red_flags=red_flags, **common)
+                                diff_path=str(review_in / "diff.patch"), red_flags=red_flags,
+                                **common)
             verdict, output = None, ""
             try:
                 for attempt in range(1 + int(self.limits["verdict_retries"])):

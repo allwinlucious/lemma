@@ -89,10 +89,10 @@ def test_report_lists_swaps_and_degraded(make_manifest, tmp_path):
     assert ("| T1 | reviewer:requirements_logic | codex/gpt-6.2-astra | claude/opus "
             "| rate_limited |") in text
     assert "| final | test_writer | agy/gemini-3 | codex/gpt-6.2-astra | error |" in text
-    assert "single family" not in text
+    assert "one family does all writing" not in text
     m["degraded"] = True
     text = write_report(m, state(), tmp_path).read_text()
     deg = text.split("## Degraded", 1)[1].split("##", 1)[0]
-    assert "single family" in deg
+    assert "one family does all writing (tests and code)" in deg
     swaps = text.split("## Swaps", 1)[1].split("##", 1)[0]
     assert "None." in swaps

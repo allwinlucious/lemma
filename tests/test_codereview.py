@@ -101,5 +101,6 @@ def test_review_branch_read_scope(tmp_path, repo, fake_path, monkeypatch):
         add = [r["argv"][i + 1] for i, x in enumerate(r["argv"]) if x == "--add-dir"]
         if r["cwd_files"] == ["diff.patch"]:  # blind: its cwd only
             assert add == []
-        else:  # the dir holding diff.patch, nothing wider
-            assert add == [str(out)]
+        else:  # a dir holding only diff.patch, not the other personas' reports
+            assert len(add) == 1 and os.listdir(add[0]) == ["diff.patch"]
+            assert add[0] in r["stdin"]
