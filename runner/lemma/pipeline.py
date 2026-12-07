@@ -125,24 +125,31 @@ class TaskPipeline:
         text = {r["id"]: r.get("text", "") for r in self.m.get("requirements", [])}
         return _bullets(["%s: %s" % (r, text.get(r, "")) for r in task.get("requirements", [])])
 
-    def _checks(self, wt: Path) -> Tuple[bool, str]:
-        """Run the checks in wt. They run generated code as the user, so they get the user's
-        environment minus secret-looking variables, and TMPDIR inside the worktree's
-        excluded temp dir (removed afterwards when this created it)."""
+    def _checks(self, wt: Path, task_id: str = FINAL) -> Tuple[bool, str]:
+        """Run one batch with a filtered environment and its own private TMPDIR."""
         failures = []
-        tmp = Path(wt) / GOLDFISH_TMP
-        made = not tmp.exists()
-        if made:
-            tmp.mkdir()
+        root = Path(wt) / GOLDFISH_TMP
         try:
-            env = check_env(str(tmp))
+            root.mkdir(mode=0o700, exist_ok=True)
+            if root.is_symlink():
+                raise OSError("temporary directory is a symlink")
+            tmp = tempfile.mkdtemp(prefix="check-", dir=root)
+        except OSError as exc:
+            message = "cannot create check directory under %s: %s" % (root, exc)
+            if task_id != FINAL:
+                raise _TaskFailed(message) from exc
+            return False, message
+        try:
+            env = check_env(tmp)
             for c in self.m["checks"]:
                 r = self.sup.shell(c["cmd"], wt, self.timeout, env=env)
                 if r.exit_code != 0 or r.timed_out:
                     failures.append("$ %s\n%s\n%s" % (c["cmd"], r.stdout, r.stderr))
         finally:
-            if made:
-                shutil.rmtree(str(tmp), ignore_errors=True)
+            try:
+                shutil.rmtree(tmp)
+            except OSError as exc:
+                self.store.log(task_id, "could not remove check directory %s: %s" % (tmp, exc))
         return not failures, "\n".join(failures)
 
     def _take_submission(self, wt: Path, tdir: Path, n: int) -> str:
@@ -211,7 +218,7 @@ class TaskPipeline:
         self.store.set_task(tid, acceptance_files=acc)
         if not acc:
             raise _TaskFailed("test-writer produced no acceptance tests")
-        early = self._checks(wt)[0]
+        early = self._checks(wt, tid)[0]
         self.store.set_task(tid, acc_passed_early=early)  # then a pass proves nothing
         if early:
             self._note(tid, "acceptance tests passed before implementation")
@@ -230,7 +237,7 @@ class TaskPipeline:
         while True:
             # 3. checking, 4. in_review
             self.store.set_task(tid, state="checking")
-            green, findings = self._checks(wt)
+            green, findings = self._checks(wt, tid)
             if green:
                 self.store.set_task(tid, state="in_review")
                 tag = "%d" % rounds if not rebases else "%d.rebase%d" % (rounds, rebases)
