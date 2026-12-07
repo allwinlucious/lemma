@@ -139,3 +139,13 @@ def test_large_prompt_reaches_cli_intact(tmp_path, fake_path, cli):
         assert not (cwd / ".lemma-prompt.md").exists()
     else:
         assert log["stdin_len"] == 200 * 1024
+
+
+def test_auth_regex_ignores_ordinary_login_text():
+    assert classify_status(R(1, "implemented the login page")) == RunStatus.ERROR
+
+
+@pytest.mark.parametrize("msg", ["Please sign in", "Not logged in", "Invalid API key",
+                                 "401 Unauthorized", "authentication failed"])
+def test_auth_regex_matches_known_messages(msg):
+    assert classify_status(R(1, "", msg)) == RunStatus.AUTH_ERROR

@@ -30,7 +30,8 @@ class RunResult:
 
 
 _RATE = re.compile(r"rate.?limit|429|quota", re.I)
-_AUTH = re.compile(r"not logged in|log ?in|unauthori[sz]ed|401", re.I)
+_AUTH = re.compile(r"please sign in|not logged in|invalid api key|401 unauthorized"
+                   r"|authentication (failed|required)|unauthori[sz]ed", re.I)
 
 
 def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:

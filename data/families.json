@@ -1,5 +1,15 @@
 [
   {
+    "pattern": "fable",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
+    "pattern": "claude-fable-*",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
     "pattern": "claude-opus-*",
     "family": "claude",
     "tier": "strong"
@@ -28,6 +38,16 @@
     "pattern": "claude-haiku-*",
     "family": "claude",
     "tier": "fast"
+  },
+  {
+    "pattern": "gemini-*-argon*",
+    "family": "gemini",
+    "tier": "strong"
+  },
+  {
+    "pattern": "gemini-pro-orchestrator-argon",
+    "family": "gemini",
+    "tier": "strong"
   },
   {
     "pattern": "gemini-*-neon-*",
