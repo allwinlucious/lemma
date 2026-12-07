@@ -1,0 +1,10 @@
+{
+ "builder": {"long_agentic": 0.6, "coding": 0.4},
+ "fixer": {"long_agentic": 0.6, "coding": 0.4},
+ "test_writer": {"coding": 0.5, "reasoning": 0.5},
+ "reviewer": {"reasoning": 0.6, "coding": 0.4},
+ "blind_reviewer": {"reasoning": 0.6, "coding": 0.4},
+ "plan_reviewer": {"reasoning": 0.7, "coding": 0.3},
+ "lead": {"reasoning": 1.0},
+ "_tier_scores": {"strong": 70, "mid": 55, "fast": 40}
+}
