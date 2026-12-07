@@ -124,3 +124,76 @@ def test_real_agy_edit_slot_rejected(make_manifest, repo):
                                          "effort": "high", "family": "gemini"}]
     p = preflight(m, None, _disc())
     assert any("agy cannot enforce the test_writer role" in x for x in p)
+
+
+# --- final review: families checked, degraded refused, shell keywords ----------------------
+
+def test_slot_family_must_match_model_family(make_manifest, repo):
+    m = _m(make_manifest, repo)
+    m["lineup"]["T1"]["builder"][0]["family"] = "claude"  # gpt-6.2-astra is gpt
+    p = preflight(m, None, _disc())
+    assert any("gpt-6.2-astra" in x and "family" in x and "gpt" in x for x in p)
+
+
+def test_slot_with_unknown_model_family_is_flagged(make_manifest, repo):
+    m = _m(make_manifest, repo)
+    m["lineup"]["T1"]["builder"] = [{"cli": "codex", "model": "mystery-1", "effort": "high",
+                                     "family": "gpt"}]
+    d = _disc()
+    d["codex"] = (d["codex"][0], [_mi("codex", "mystery-1")])
+    p = preflight(m, None, d)
+    assert any("mystery-1" in x and "family" in x for x in p)
+
+
+def _fam_disc():
+    ok = DetectInfo(True, "1", True)
+    claude = ModelInfo("opus", "claude", "claude", "strong", "opus", [])
+    gpt = ModelInfo("gpt-6.2-astra", "codex", "gpt", "strong", "gpt-6.2-astra", [])
+    gem = ModelInfo("gemini-3", "agy", "gemini", "mid", "gemini-3", [])
+    return {"claude": (ok, [claude]), "codex": (ok, [gpt]), "agy": (ok, [gem])}
+
+
+def test_degraded_refused_when_two_families_can_edit(make_manifest, repo):
+    p = preflight(_m(make_manifest, repo, degraded=True), None, _fam_disc())
+    assert any("degraded" in x and "claude" in x and "gpt" in x
+               and not x.startswith("warning") for x in p)
+
+
+def test_degraded_allowed_when_one_family_can_edit(make_manifest, repo):
+    d = _fam_disc()
+    del d["codex"]  # agy cannot edit: claude is the only editing family
+    m = _m(make_manifest, repo, degraded=True)
+    m["lineup"]["T1"]["builder"] = [{"cli": "claude", "model": "opus", "effort": "high",
+                                     "family": "claude"}]
+    m["lineup"]["_final"]["test_writer"] = [{"cli": "claude", "model": "opus",
+                                             "effort": "high", "family": "claude"}]
+    assert preflight(m, None, d) == [
+        "warning: degraded (one family does all writing: tests and code)"]
+
+
+def test_degraded_allowed_when_other_family_banned(make_manifest, repo, monkeypatch, tmp_path):
+    import json
+    cfg = tmp_path / "xdg" / "lemma" / "config.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(json.dumps({"ban_families": ["gpt"]}))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    p = preflight(_m(make_manifest, repo, degraded=True), None, _fam_disc())
+    assert not any("degraded" in x and not x.startswith("warning") for x in p)
+
+
+def test_check_shell_keywords_not_flagged(make_manifest, repo):
+    for cmd in ("if true; then sh -c true; else sh -c false; fi",
+                "for f in a b; do sh -c true; done",
+                "while false; do sh -c true; done",
+                "until true; do sh -c true; done",
+                "case x in x) sh -c true;; esac",
+                "{ sh -c true; }",
+                "! sh -c false",
+                "time sh -c true",
+                "$(command -v sh) -c true"):
+        assert _ck(make_manifest, repo, cmd) == [], cmd
+
+
+def test_check_keyword_body_still_checked(make_manifest, repo):
+    p = _ck(make_manifest, repo, "if true; then nosuchtool; fi")
+    assert len(p) == 1 and "nosuchtool" in p[0]

@@ -5,4 +5,4 @@
 - The project name and version live in `runner/lemma/__init__.py` (`NAME`, `VERSION`). Do not hard-code them elsewhere in runner code. Manifests must match them (tests check).
 - Data lives in `data/*.json` and `data/roles.md`: CLI models, families, role weights, env allowlist, LiveBench scores. No model names or rankings in code.
 - Prompts and personas live in `prompts/`. Skills live in `skills/`.
-- Commit messages end with the trailer lines the project uses.
+- Write clear commit messages: what changed and why.

@@ -51,3 +51,10 @@ def test_malformed_row_raises_families_error(tmp_path):
     p.write_text('[{"pattern": "a", "family": "x", "tier": "huge"}]', encoding="utf-8")
     with pytest.raises(FamiliesError):
         load_families(p)
+
+
+def test_bare_discovered_gemini_ids_keep_their_tier():
+    t = load_families()
+    assert classify("gemini-4-neon", t) == ("gemini", "strong")
+    assert classify("gemini-4-carbon", t) == ("gemini", "strong")
+    assert classify("gemini-4-hydrogen", t) == ("gemini", "mid")

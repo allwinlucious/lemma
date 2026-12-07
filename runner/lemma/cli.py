@@ -396,6 +396,8 @@ def _review_plan(args, parent_pid: int) -> int:
 def _review(args, parent_pid: int) -> int:
     from .codereview import review_branch
     slots = _slots_file(args.slots)
+    if not args.repo.is_dir():
+        raise _BadInput("repo %s not found" % args.repo)
     for ref in (args.base, args.head):
         if not gitops.git(args.repo, "rev-parse", "-q", "--verify", ref + "^{commit}",
                           check=False):

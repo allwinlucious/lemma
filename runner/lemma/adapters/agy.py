@@ -12,6 +12,9 @@ from __future__ import annotations
 # setting was found to narrow that, so worktree_edits is False: agy edit slots are
 # unavailable. The edit-role argv below is kept for re-enabling once a later agy can confine
 # writes. agy has no network switch, so network_off is False.
+# agy 1.5.25 has no flag to ignore the user's own agy configuration (`agy --help`: no
+# --setting-sources equivalent; --settings only adds per-session keys), so agy goldfish run with the
+# user's settings, MCP servers and plugins. README Safety says so.
 import json
 import os
 import re
@@ -20,8 +23,7 @@ from lemma.adapters.base import ROLE_READ_ONLY, Adapter
 
 BIG_PROMPT = 100 * 1024
 PROMPT_FILE = ".lemma-prompt.md"
-_SUFFIX = re.compile(r"-(low|medium|high|xhigh)$")
-_MODEL_SUFFIX = re.compile(r"-(low|medium|high|xhigh|max)$")
+_SUFFIX = re.compile(r"-(low|medium|high|xhigh|max)$")
 
 _ORDER = ["low", "medium", "high", "xhigh", "max"]
 
@@ -34,9 +36,14 @@ class AgyAdapter(Adapter):
                 "network_off": False, "per_run_grants": True}
 
     def argv(self, role, slot, cwd, prompt, out_file, timeout_s, read_dirs=()):
+        # discovery stores bare ids (gemini-4-neon) with the listed effort suffixes in
+        # efforts (the lineup slot carries them): append -<effort> when that combination was
+        # listed, else run the bare id; an id that already has a suffix gets it swapped.
         model = slot["model"]
         if _SUFFIX.search(model):
             model = _SUFFIX.sub("-" + slot["effort"], model)
+        elif slot["effort"] in (slot.get("efforts") or ()):
+            model = "%s-%s" % (model, slot["effort"])
         read_only = role in ROLE_READ_ONLY
         # read-only: cwd plus a read_file(<dir>) grant per read_dirs entry (blind: cwd only)
         dirs = [] if role == "blind_reviewer" or not read_only else read_dirs
@@ -80,7 +87,7 @@ class AgyAdapter(Adapter):
             mid = mid.strip()
             if not mid:
                 continue
-            m = _MODEL_SUFFIX.search(mid)
+            m = _SUFFIX.search(mid)
             base = mid[:m.start()] if m else mid
             g = groups.setdefault(base, {"efforts": [], "display": disp.strip()})
             if m:

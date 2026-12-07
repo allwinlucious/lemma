@@ -57,6 +57,10 @@ class RunResult:
 _RATE = re.compile(r"rate.?limit|429|quota", re.I)
 _AUTH = re.compile(r"please sign in|not logged in|invalid api key|401 unauthorized"
                    r"|authentication (failed|required)|unauthori[sz]ed", re.I)
+# stdout also carries project output (test runs, logs): only the CLIs' own sign-in messages
+# count there; generic words like "401 Unauthorized" count on stderr only.
+_AUTH_STDOUT = re.compile(r"please sign in|not logged in|invalid api key|please run /login",
+                          re.I)
 
 
 def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
@@ -68,7 +72,7 @@ def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
     blob = "%s\n%s" % (result.stderr, result.stdout)
     if _RATE.search(blob):
         return RunStatus.RATE_LIMITED
-    if _AUTH.search(blob):
+    if _AUTH.search(result.stderr) or _AUTH_STDOUT.search(result.stdout):
         return RunStatus.AUTH_ERROR
     return RunStatus.ERROR
 

@@ -12,6 +12,9 @@ from lemma.scores import load_weights
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
 RISKS = ("trivial", "routine", "high")
+# roles whose slots the lineup picks from pins (fixer reuses the builder's slots; the lead
+# is the session's model; the plan reviewer comes from the review-plan call)
+PIN_ROLES = ("builder", "test_writer", "reviewer", "blind_reviewer")
 
 DEFAULTS = {
     "merge": "auto",
@@ -74,7 +77,8 @@ def _validate(raw: dict, src: str, problems: list) -> dict:
                 if k not in DEFAULT_LIMITS:
                     problems.append("%s: unknown limits key %r" % (src, k))
                 elif not _is_int(v) or v < (0 if k == "verdict_retries" else 1):
-                    problems.append("%s: limits.%s must be a non-negative integer" % (src, k))
+                    problems.append("%s: limits.%s must be an integer >= %d"
+                                    % (src, k, 0 if k == "verdict_retries" else 1))
                 else:
                     lim[k] = v
             out[key] = lim
@@ -99,6 +103,9 @@ def _validate(raw: dict, src: str, problems: list) -> dict:
             for k, v in val.items():
                 if k not in roles:
                     problems.append("%s: pin role %r is not a known role" % (src, k))
+                elif k not in PIN_ROLES:
+                    problems.append("%s: pin role %r is not used by the lineup (pins apply to %s)"
+                                    % (src, k, ", ".join(PIN_ROLES)))
                 elif not _str_list(v):
                     problems.append("%s: pin.%s must be a list of model ids" % (src, k))
                 else:
@@ -111,7 +118,7 @@ def _read(path: Optional[Path], problems: list) -> dict:
     if path is None:
         return {}
     try:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError) as e:

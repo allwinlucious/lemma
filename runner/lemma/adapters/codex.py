@@ -39,7 +39,7 @@ class CodexAdapter(Adapter):
 
     def read_output(self, raw, out_file):
         try:
-            text = out_file.read_text()
+            text = out_file.read_text(encoding="utf-8", errors="replace")
         except OSError:
             text = ""
         return text if text.strip() else raw.stdout

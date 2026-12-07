@@ -1,6 +1,6 @@
 # Install
 
-You need Python 3, git, and at least two signed-in model CLIs.
+You need Python 3.9 or newer, git, and at least two signed-in model CLIs.
 
 ## Claude Code
 
@@ -16,7 +16,7 @@ Copy or link each folder in `skills/` into `~/.agents/skills/`:
 ```
 git clone https://github.com/allwinlucious/lemma
 mkdir -p ~/.agents/skills
-ln -s "$PWD/lemma/skills/"* ~/.agents/skills/
+ln -sfn "$PWD/lemma/skills/"* ~/.agents/skills/
 ```
 
 ## Antigravity (agy)

@@ -13,8 +13,8 @@ The lead reads this when it reviews the proposed lineup before approval. For eac
 | Integration test writer | Writes the run-level integration tests after all tasks merge | Understanding of the whole plan and end-to-end flows | edit inside the run worktree | Not the lead's family |
 | Lead goldfish | Answers one narrow question in a fixed format (CI-config approval, fix or revert a red run branch, write a fix task) | The lead's own CLI and model, for consistent judgement | read-only | Same as the lead |
 
-Effort follows the task's risk: trivial → low, routine → medium, high → high (config can override).
+Model: the top score for the role among models that keep the family rules (LiveBench, or the name-pattern tier when unscored). Effort scales with the task's risk: trivial → low, routine → medium, high → high (config can override); reviewers run one effort step above the builder where the model offers it.
 
-Panel size follows risk: a routine task gets one combined reviewer (requirements & logic + tests & CI); a high-risk task gets the full applicable panel (at least requirements & logic, regression, robustness (blind), security, tests & CI). Performance only for tasks marked performance-sensitive.
+Panel size follows risk: trivial gets 1 reviewer (requirements & logic); routine 2 (requirements & logic, tests & CI); high 5 (requirements & logic, regression, robustness (blind), security, tests & CI). A task marked performance-sensitive also gets a performance reviewer.
 
-A slot whose CLI cannot enforce its role's permissions is unavailable. Read-only roles may read their cwd plus the directory holding the diff; the blind reviewer gets only its own directory with the diff copy. Codex's read-only sandbox can read the whole disk (it blocks writes and network), so a blind codex reviewer is blind by its prompt only.
+A slot whose CLI cannot enforce its role's permissions is unavailable. Read-only roles may read their cwd plus the directory holding the diff; the blind reviewer gets only its own directory with the diff copy. Codex's read-only sandbox can read the whole disk (it blocks writes and network), so a blind codex reviewer is blind by its prompt only. agy goldfish run with the user's own agy configuration (settings, MCP servers, plugins): agy 1.5.25 has no flag to ignore it.

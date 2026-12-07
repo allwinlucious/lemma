@@ -67,6 +67,7 @@ Write `$RUN/plan.md` section by section. Show each section and get the user's OK
 1. Write `$RUN/plan-review-slots.json` from the ranked reviewer slots `lineup` wrote into `$RUN/run.json`: gather every task's `lineup.<task>.reviewers.<persona>` lists in order, drop slots of your family and duplicates (same cli + model), and give each plan persona `zoom_out`, `comprehension`, `readiness` that ordered list, starting each persona at a different family where possible. If nothing is left, use `lineup._final.test_writer` (never your family). Do not rank models yourself.
 2. `"$LEMMA" review-plan --plan "$RUN/plan.md" --repo "$REPO" --lead-family <your family> --slots "$RUN/plan-review-slots.json" --out "$RUN/plan-review"`
    - stdout: `personas` maps each persona to `slot`, `verdict` (`APPROVE`, `CHANGES` or null) and `report` (path); `summary` is the path of `summary.md`. Exit 1 means at least one persona gave no verdict; exit 2 bad input.
+   - A persona with `slot` null had no independent model (every slot was your family or failed): its review is **skipped**, not passed. The `summary.md` notes say why. Tell the user which personas were skipped, and list them again at the approval gate.
 3. Read every report. Also check the plan yourself against `brief.md` and this conversation (only you hold both).
 4. Present findings grouped by persona, with your recommendation for each. The user decides. Apply the agreed changes to `plan.md` and `draft.json`, then re-run `lineup`. Offer another review round if the changes were substantial.
 
@@ -81,7 +82,9 @@ stdout is a JSON list of problems; empty means ready. Entries starting `warning:
 Show, in one message:
 - **Plan**: requirements, tasks (id, title, risk, deps, requirement IDs), checks, integration test spec, CI section. Point to `$RUN/plan.md`.
 - **Lineup**: every slot's CLI + model + effort with ordered fallbacks; `degraded`; notes; the score snapshot (`release`, `origin`, `fetched` date).
+- **Plan review**: each persona's verdict, and any persona that was skipped (no independent model), marked as skipped.
 - **Preflight** result.
+- **What runs as the user**: the checks run code the goldfish wrote, as the user, with the user's file access and network (secret-looking environment variables are withheld, nothing else is sandboxed). Name the check commands and say this plainly.
 - **Run settings**: local mode (nothing is pushed), base branch, `merge` (`auto` merges the run branch into the base only if the base is not checked out in any working tree; otherwise the report gives the merge command), `limits`. **Ponytail style is on by default** for builders and fixers (smallest change that fully solves the task); the user can turn it off now.
 
 Ask for a single explicit "yes". Nothing runs before it. Anything other than yes is a change request: update the draft, re-run `lineup` and `preflight`, show the gate again, and ask again.

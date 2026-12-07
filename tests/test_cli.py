@@ -481,3 +481,14 @@ def test_cli_lineup_claude_plus_agy_is_degraded_and_valid(make_manifest, repo, t
     e = run["lineup"]["T1"]
     assert {s["cli"] for s in e["builder"] + e["test_writer"]} == {"claude"}
     assert all(s[0]["cli"] == "agy" for s in e["reviewers"].values())
+
+
+def test_cli_review_missing_repo_exits_2(tmp_path, capsys):
+    slots = tmp_path / "slots.json"
+    slots.write_text("{}")
+    assert cli.main(["review", "--repo", str(tmp_path / "nope"), "--base", "main",
+                     "--head", "HEAD", "--panel", "trivial", "--author-family", "gpt",
+                     "--slots", str(slots), "--out", str(tmp_path / "out"),
+                     "--parent-pid", str(os.getpid())]) == 2
+    err = capsys.readouterr().err
+    assert "nope" in err and "not found" in err

@@ -62,6 +62,9 @@ def _slot_list(label, slots, problems):
             if s["cli"] not in CLIS:
                 problems.append("%s[%d]: cli %r must be one of %s"
                                 % (label, i, s["cli"], "|".join(CLIS)))
+            eff = s.get("efforts", [])
+            if not isinstance(eff, list) or not all(isinstance(e, str) for e in eff):
+                problems.append("%s[%d]: efforts must be a list of strings" % (label, i))
             good.append(s)
     return good
 
@@ -272,7 +275,7 @@ def validate(data):
 def load_manifest(path):
     path = Path(path)
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise ManifestError("cannot read %s: %s" % (path, e))
     if not isinstance(data, dict):

@@ -8,7 +8,7 @@ Status: local mode works now. Remote mode (push, pull requests, CI as the gate) 
 
 ## Requirements
 
-- Python 3 (standard library only).
+- Python 3.9 or newer (standard library only).
 - git.
 - At least two supported model CLIs, each signed in. Two families are enough for full independence, if both can do editing work. Antigravity (agy) 1.5.25 cannot keep edits inside the worktree, so Lemma uses it only for read-only roles (reviewers, lead questions). A Claude Code + agy setup therefore runs degraded: one family writes both tests and code, and reviewers still come from the other family.
 
@@ -29,15 +29,23 @@ Lemma asks each installed CLI which models it offers. It scores them with LiveBe
 Picking order:
 
 1. A family different from the author of the work. Test writers differ from builders. Reviewers differ from builders and fixers.
-2. The model and effort that fit the task's risk. Strong and high for hard work, mid and medium for routine, fast and low for trivial.
+2. The model with the top score for the role (LiveBench, or its name-pattern tier when unscored). Effort scales with the task's risk: trivial low, routine medium, high high (config can change these). Reviewers run one effort step above the builder where the model offers it.
 3. Among equals, the CLI with the least work so far, to spread usage across subscriptions.
+
+Review panels follow risk: trivial gets 1 reviewer (requirements & logic), routine 2 (requirements & logic, tests & CI), high 5 (requirements & logic, regression, robustness (blind), security, tests & CI). A task marked performance-sensitive also gets a performance reviewer.
 
 The lineup is fixed at approval. Fallbacks only move to models that keep family independence.
 
 ## Safety
 
-- Role contracts are enforced, not requested. Read-only roles cannot write. Edit roles write only inside their own worktree. Network is off where the CLI supports it. A CLI that cannot enforce a role is not used for it.
-- Each goldfish gets an environment built from an allowlist. Your secrets stay out. A CLI's own credentials reach only that CLI.
+What Lemma enforces, and what it does not:
+
+- Read-only roles cannot write, and edit roles write only inside their own worktree, through each CLI's own sandbox or permission flags. A CLI that cannot enforce a role is not used for it. Network is off for edit roles where the CLI supports it (Claude Code, Codex); agy has no network switch.
+- Reading is not confined everywhere. Codex's read-only sandbox blocks writes and network, not reads: a codex goldfish can read any file your user can read. Claude Code reviewers are confined to their directory plus the diff's directory; agy reviewers get the same through per-run read grants.
+- agy goldfish run with your own agy configuration (settings, MCP servers, plugins): agy 1.5.25 has no flag to ignore it. Claude Code and Codex goldfish ignore your user config.
+- Environment secrets are withheld. Each goldfish gets an environment built from an allowlist (`data/env_allow.json`); a CLI's own credential variables reach only that CLI. Check commands get your environment minus secret-looking variables (names with KEY, TOKEN, SECRET, PASSWORD, AUTH and the like, plus cloud and CLI credential variables; `check_deny` in the same file).
+- Checks run generated code as you. The checks you approve run in the task worktree, on code a goldfish wrote, with your user's file access and network. Lemma does not sandbox them. Review the plan's checks and only run Lemma on repos and tasks you would run that code for.
+- Cloud-provider sign-in (Bedrock, Vertex, AWS or Google credential files) is not passed through: sign the CLI in with its own login.
 - No orphans. If the parent session ends, every goldfish is killed.
 - Lemma never touches your working tree. Work happens in separate worktrees.
 - The runner never uses the network. Only the score refresh does, only at planning time.

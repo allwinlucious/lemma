@@ -490,3 +490,21 @@ def test_reviewer_read_dir_holds_only_diff_and_submission(make_manifest, repo, f
         assert len(add) == 1
         assert sorted(os.listdir(add[0])) == ["diff.patch", "submission.md"]
         assert os.path.join(add[0], "diff.patch") in row["stdin"]
+
+
+def test_checks_get_env_without_secrets_and_worktree_tmpdir(make_manifest, repo, fake_path,
+                                                            monkeypatch, tmp_path):
+    monkeypatch.setenv("GITHUB_TOKEN", "secret-gh")
+    monkeypatch.setenv("MY_API_KEY", "secret-key")
+    monkeypatch.setenv("LEMMA_PLAIN_VAR", "kept")
+    dump = tmp_path / "check-env.json"
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build(), review("APPROVE")])
+    r.m["checks"] = [{"name": "env", "cmd": "python3 -c 'import json,os,sys;"
+                      "json.dump(dict(os.environ),open(sys.argv[1],\"w\"))' %s"
+                      " && test -d \"$TMPDIR\" && sh tests/acc.sh" % dump}]
+    assert r.execute() == "merged"
+    env = json.loads(dump.read_text())
+    assert "GITHUB_TOKEN" not in env and "MY_API_KEY" not in env
+    assert env["LEMMA_PLAIN_VAR"] == "kept"
+    assert env["TMPDIR"] == str(task_wt(r.m, "T1") / ".lemma-tmp")
+    assert ".lemma-tmp/" not in "\n".join(r.run_files())

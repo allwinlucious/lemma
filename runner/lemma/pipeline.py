@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 from . import NAME, gitops
-from .adapters.base import RunResult, RunStatus
+from .adapters.base import GOLDFISH_TMP, RunResult, RunStatus
+from .envpolicy import check_env
 from .manifest import limits
 from .prompts import persona_text, render
 from .slots import SlotsExhausted, call_with_fallback
@@ -125,11 +126,23 @@ class TaskPipeline:
         return _bullets(["%s: %s" % (r, text.get(r, "")) for r in task.get("requirements", [])])
 
     def _checks(self, wt: Path) -> Tuple[bool, str]:
+        """Run the checks in wt. They run generated code as the user, so they get the user's
+        environment minus secret-looking variables, and TMPDIR inside the worktree's
+        excluded temp dir (removed afterwards when this created it)."""
         failures = []
-        for c in self.m["checks"]:
-            r = self.sup.shell(c["cmd"], wt, self.timeout)
-            if r.exit_code != 0 or r.timed_out:
-                failures.append("$ %s\n%s\n%s" % (c["cmd"], r.stdout, r.stderr))
+        tmp = Path(wt) / GOLDFISH_TMP
+        made = not tmp.exists()
+        if made:
+            tmp.mkdir()
+        try:
+            env = check_env(str(tmp))
+            for c in self.m["checks"]:
+                r = self.sup.shell(c["cmd"], wt, self.timeout, env=env)
+                if r.exit_code != 0 or r.timed_out:
+                    failures.append("$ %s\n%s\n%s" % (c["cmd"], r.stdout, r.stderr))
+        finally:
+            if made:
+                shutil.rmtree(str(tmp), ignore_errors=True)
         return not failures, "\n".join(failures)
 
     def _take_submission(self, wt: Path, tdir: Path, n: int) -> str:

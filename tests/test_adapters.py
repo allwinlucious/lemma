@@ -386,3 +386,51 @@ def test_no_out_dir_leak_when_tmp_setup_fails(tmp_path, fake_path, monkeypatch):
     with pytest.raises(OSError):
         get_adapter("codex").run(EnvSup(env), "builder", SLOT, missing, "p", 30)
     assert made and not any(Path(d).exists() for d in made)
+
+
+# --- final review: agy effort, auth classification ----------------------------------------
+
+def test_agy_discovered_model_gets_effort_suffix():
+    # discovery stores bare ids; the lineup slot carries the listed efforts; argv appends
+    # -<effort> when that combination was listed (else the bare id)
+    from lemma.config import DEFAULTS
+    from lemma.lineup import propose
+    ad = get_adapter("agy")
+    listing = (Path(__file__).parent / "fixtures" / "discovery" / "agy_models.txt").read_text()
+    ad._cached = (Result(0, listing, "", False, 0.1), True)
+    agy_models = ad.models(None)
+    neon = next(m for m in agy_models if m.id == "gemini-4-neon")
+    assert (neon.family, neon.tier) == ("gemini", "strong")
+    from lemma.adapters.base import ModelInfo
+    claude = ModelInfo("claude-opus-5-5", "claude", "claude", "strong", "claude-opus-5-5",
+                       ["low", "medium", "high", "xhigh", "max"])
+    task = {"id": "T1", "risk": "routine", "panel": []}
+    res = propose([task], {"cli": "claude", "model": "opus", "effort": "high",
+                           "family": "claude"},
+                  [claude] + [m for m in agy_models if m.family == "gemini"],
+                  {"models": {}}, dict(DEFAULTS),
+                  lambda c, role: get_adapter(c).can_enforce(role))
+    rev = res["lineup"]["T1"]["reviewers"]["requirements_logic"][0]
+    assert rev["cli"] == "agy" and rev["effort"] in rev["efforts"]
+    a, _ = get_adapter("agy").argv("reviewer", rev, Path("/w"), "p", Path("/o"), 60)
+    assert a[a.index("--model") + 1] == "%s-%s" % (rev["model"], rev["effort"])
+
+
+def test_agy_bare_model_without_listed_effort_stays_bare():
+    for slot in (dict(SLOT, model="gemini-pro-orchestrator-argon", efforts=[]),
+                 dict(SLOT, model="gemini-4-neon"),  # hand-written slot: efforts unknown
+                 dict(SLOT, model="gemini-4-neon", efforts=["low"])):  # high not listed
+        a, _ = _argv("agy", "reviewer", slot)
+        assert a[a.index("--model") + 1] == slot["model"]
+
+
+def test_agy_max_suffix_swapped():
+    a, _ = _argv("agy", "reviewer", dict(SLOT, model="gemini-4-neon-max", effort="low"))
+    assert a[a.index("--model") + 1] == "gemini-4-neon-low"
+
+
+def test_auth_words_in_project_output_on_stdout_are_not_auth():
+    out = "FAILED tests/test_api.py::test_login - 401 Unauthorized\n1 failed\n"
+    assert classify_status(R(1, out)) == RunStatus.ERROR
+    assert classify_status(R(1, "401 Unauthorized")) == RunStatus.ERROR
+    assert classify_status(R(1, "", "401 Unauthorized")) == RunStatus.AUTH_ERROR

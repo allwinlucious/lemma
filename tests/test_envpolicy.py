@@ -41,3 +41,22 @@ def test_adapter_run_passes_allowlisted_env(tmp_path, fake_path, monkeypatch):
     got = json.loads(dump.read_text())
     assert "GITHUB_TOKEN" not in got and "OPENAI_API_KEY" not in got
     assert got["ANTHROPIC_API_KEY"] == "mine"
+
+
+def test_check_env_drops_secret_looking_names():
+    from lemma.envpolicy import check_env
+    base = {"PATH": "/bin", "HOME": "/h", "JAVA_HOME": "/j", "CI": "1", "NODE_ENV": "test",
+            "MY_API_KEY": "s", "GITHUB_TOKEN": "s", "GH_HOST": "s", "DB_PASSWORD": "s",
+            "PGPASSWD": "s", "AWS_REGION": "s", "AZURE_X": "s", "SSH_AUTH_SOCK": "s",
+            "GOOGLE_APPLICATION_CREDENTIALS": "s", "ANTHROPIC_BASE_URL": "s",
+            "OPENAI_ORG": "s", "GEMINI_X": "s", "X_SECRET": "s", "MY_CREDENTIALS": "s",
+            "BASIC_AUTH": "s", "SESSION_ID": "s", "COOKIE_JAR": "s", "TMPDIR": "/t"}
+    env = check_env("/wt/.lemma-tmp", base)
+    assert env == {"PATH": "/bin", "HOME": "/h", "JAVA_HOME": "/j", "CI": "1",
+                   "NODE_ENV": "test", "TMPDIR": "/wt/.lemma-tmp"}
+
+
+def test_check_deny_lives_in_data():
+    from lemma.envpolicy import _load
+    deny = _load()["check_deny"]
+    assert "*TOKEN*" in deny and "AWS_*" in deny

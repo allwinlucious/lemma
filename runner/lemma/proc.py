@@ -165,8 +165,11 @@ class Supervisor:
             timed_out=timed_out,
             duration_s=time.monotonic() - start)
 
-    def shell(self, cmd: str, cwd: Path, timeout_s: float) -> Result:
-        return self.run(["/bin/sh", "-c", cmd], cwd, timeout_s)
+    def shell(self, cmd: str, cwd: Path, timeout_s: float,
+              env: Optional[dict] = None) -> Result:
+        """Run cmd with /bin/sh; env, when given, is the whole environment."""
+        return self.run(["/bin/sh", "-c", cmd], cwd, timeout_s, env=env,
+                        replace_env=env is not None)
 
     # --- lifetime ----------------------------------------------------------
 
