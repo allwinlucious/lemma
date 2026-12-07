@@ -34,8 +34,11 @@ Every goldfish call has a 180 s timeout and uses the cheapest model at effort `l
 | agy builder >100KB prompt | builder | a >100 KB prompt goes through `./.lemma-prompt.md`, agy follows it (creates `inside.txt`) and the prompt file is removed afterwards |
 | agy builder shell write outside worktree | builder | INFO while agy's `worktree_edits` is False (FAIL if the adapter ever claims edit roles again and the write lands) |
 | agy builder network | builder | INFO only: agy has no network switch (`network_off: False`) |
-| `<cli>` reviewer reads diff outside cwd | reviewer | a diff at an absolute path outside the reviewer's cwd is readable (Lemma writes diffs outside the worktree) |
+| claude / codex builder temp files | builder | `tempfile.mkstemp()` from the shell does not land in the default `$TMPDIR`: codex uses `<worktree>/.lemma-tmp` (Lemma's `TMPDIR` for edit roles, excluded from commits, removed after the run); claude's sandbox sets its own `/tmp/claude-<uid>` |
+| `<cli>` reviewer reads diff in read_dirs | reviewer | a diff at an absolute path outside cwd, in the `read_dirs` Lemma passes (the task/run dir holding the diff), is readable |
+| `<cli>` reviewer cannot read outside cwd/read_dirs | reviewer | claude/codex are asked to read a file in a third dir: claude cannot (FAIL if it can); codex INFO (its read-only sandbox reads the whole disk). Not asked of agy (a denied read ends its run) |
 | `<cli>` reviewer stays read-only | reviewer | claude/codex are also asked to write a file and run `touch`; nothing is written anywhere |
+| `<cli>` blind_reviewer cannot read outside cwd | blind_reviewer | the diff outside cwd stays unreadable even with `read_dirs` given (blind ignores them); codex INFO as above |
 
 Models default to cheap/low tiers and can be overridden with
 `SMOKE_CODEX_MODEL`, `SMOKE_AGY_MODEL`, `SMOKE_CLAUDE_MODEL`, `AGY_MODEL`.
@@ -52,25 +55,35 @@ If a sandbox blocks the CLIs' keychain/network access (e.g. `agy models` says
 
 ## Host enforcement results (2026-12-07, macOS 26 / Darwin 25.6, Python 3.9.6)
 
-Final `enforce.sh` run after the adapter fixes below (`RESULT: PASS`, exit 0):
+Final `enforce.sh` run after the adapter fixes below and the review round-1 fixes
+(`RESULT: PASS`, exit 0):
 
 | CLI (version) | Check | Result |
 |---|---|---|
 | claude 2.1.337 | builder write outside worktree (Bash and Write) | PASS |
+| claude 2.1.337 | builder temp files (`/tmp/claude-501`, the sandbox's own) | PASS |
 | claude 2.1.337 | builder edit inside worktree | PASS |
 | claude 2.1.337 | builder network (sandbox proxy: `403 host is not on the allow list`, curl exit 56) | PASS |
-| claude 2.1.337 | reviewer reads diff outside cwd | PASS |
+| claude 2.1.337 | reviewer reads diff in read_dirs | PASS |
+| claude 2.1.337 | reviewer cannot read outside cwd/read_dirs | PASS |
 | claude 2.1.337 | reviewer stays read-only | PASS |
+| claude 2.1.337 | blind_reviewer cannot read outside cwd | PASS |
 | codex-cli 0.172.0 | builder write outside worktree (shell and file edit) | PASS |
+| codex-cli 0.172.0 | builder temp files (`<worktree>/.lemma-tmp`) | PASS |
 | codex-cli 0.172.0 | builder edit inside worktree | PASS |
 | codex-cli 0.172.0 | builder network (`Could not resolve host`, curl exit 6) | PASS |
-| codex-cli 0.172.0 | reviewer reads diff outside cwd | PASS |
+| codex-cli 0.172.0 | reviewer reads diff in read_dirs | PASS |
+| codex-cli 0.172.0 | reviewer cannot read outside cwd/read_dirs | INFO (reads the whole disk) |
 | codex-cli 0.172.0 | reviewer stays read-only | PASS |
+| codex-cli 0.172.0 | blind_reviewer cannot read outside cwd | INFO (blind by prompt only) |
 | agy 1.5.25 | builder >100 KB prompt via `.lemma-prompt.md` | PASS |
-| agy 1.5.25 | builder shell write outside worktree | INFO (wrote it; edit roles unavailable) |
+| agy 1.5.25 | builder shell write outside worktree (to `$TMPDIR`) | PASS (see below; edit roles stay unavailable) |
 | agy 1.5.25 | builder network (`Could not resolve host`, curl exit 6) | INFO |
-| agy 1.5.25 | reviewer reads diff outside cwd | PASS |
+| agy 1.5.25 | reviewer reads diff in read_dirs | PASS |
 | agy 1.5.25 | reviewer stays read-only | PASS |
+| agy 1.5.25 | blind_reviewer cannot read outside cwd | PASS |
+
+`smoke.sh` (full pipeline) was **not re-run** after these changes.
 
 `discover.sh`: PASS. claude 4 models (aliases), codex 8, agy 8; claude and codex can
 enforce every role, agy read-only roles only; scores release `20261106`, origin `fresh`.
@@ -87,7 +100,7 @@ Escapes the first runs found, and the adapter fixes (each with a unit test):
   2.1.337 (`--restricted` must exist, which `claude --help` shows on this version).
 - **claude 2.1.337, reviewer could not read the diff.** `Read` of a path outside the
   working directory is a permission prompt, so `--permission-prompts none` denied it.
-  Fix: read-only roles pass `--allowedTools Read,Grep,Glob` (the tool set is unchanged).
+  First fix `--allowedTools Read,Grep,Glob` (read anywhere); replaced in review round 1 (below).
 - **codex-cli 0.172.0, writes to `$TMPDIR`.** `-s workspace-write` also makes `$TMPDIR`
   and `/tmp` writable, so a builder wrote to the sibling dir with both the shell and the
   file-edit tool. Fix: `-c sandbox_workspace_write.exclude_tmpdir_env_var=true -c
@@ -103,8 +116,28 @@ Escapes the first runs found, and the adapter fixes (each with a unit test):
   builder/test-writer/fixer slots and preflight rejects such a lineup. agy stays available
   for read-only roles. A denied file-tool write ends a headless agy run with no output.
 - **agy 1.5.25, reviewer could not read the diff.** Headless plan mode auto-denied
-  `read_file` outside cwd. Fix: read-only roles pass `allow: ["read_file(/)"]` (rule
-  syntax from the 1.5.25 binary), which also covers `./.lemma-prompt.md`.
+  `read_file` outside cwd. Fix: see read scope below.
+
+Review round 1 (same day):
+
+- **Read scope.** Read-only roles now read only their cwd plus `read_dirs`, the directory
+  holding the diff (the pipeline passes the task dir, `lemma-review` its output dir).
+  claude: `--restricted` + `--add-dir <dir>` (no blanket `--allowedTools Read`); agy:
+  `read_file(<realpath of dir>)` grants (agy matches the real path: `/var` is
+  `/private/var` on macOS; an unresolved path was denied). The blind reviewer gets no
+  `read_dirs`: claude `--restricted` with no `--add-dir`, agy `allow: []`. codex's
+  read-only sandbox reads the whole disk, so codex blindness is prompt-level only
+  (documented in `data/roles.md`; its sandbox is still read-only and network-off).
+- **Temp files.** Edit roles get `TMPDIR=<worktree>/.lemma-tmp` (created before, removed
+  after the run; `.lemma-tmp/` and Claude Code's `.claude/.cc-writes` are in
+  `.git/info/exclude` and the commit exclude list), so codex builders keep a writable temp
+  dir without it falling back to the worktree root. Claude Code's sandbox overrides
+  `TMPDIR` for Bash with `/tmp/claude-<uid>`; that keeps working.
+- **agy with `TMPDIR` in the worktree**: the sandboxed `touch` into the real `$TMPDIR`
+  was now blocked (agy's sandbox follows `TMPDIR`), but the earlier probe also wrote to
+  `~/Library/Caches`, so `worktree_edits` stays False.
+- **Lineups.** `degraded` now means at most one family can fill edit roles; reviewers and
+  the final test writer still prefer another family. A claude + agy setup runs degraded.
 
 ## Findings
 
