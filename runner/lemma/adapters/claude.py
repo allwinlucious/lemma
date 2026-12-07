@@ -13,9 +13,12 @@ from __future__ import annotations
 #   sandbox.network.allowedDomains     [] : no host is allowed
 #   sandbox.network.strictAllowlist    deny hosts outside allowedDomains instead of prompting
 # No sandbox.filesystem keys: the default sandbox write scope is the working directory (the
-# worktree) plus a per-user temp dir. Edit/Write tools run outside the sandbox; acceptEdits
-# auto-approves them only inside the working directory, other paths would need a prompt,
-# which a headless run cannot answer; --permission-prompts none makes that a hard deny.
+# worktree) plus a per-user temp dir. Edit/Write tools run outside the sandbox, and the host
+# smoke (tests/smoke/enforce.sh, 2.1.337) showed acceptEdits + --permission-prompts none
+# still let Write create a file outside the worktree. So edit roles also pass --restricted,
+# which confines the file tools to the working directory and drops Bash unless --tools
+# names it (hence --tools with the full edit set). Read-only roles skip --restricted: they
+# have no write tools and must read diffs/files outside cwd by absolute path.
 #
 # Every role (flags checked in `claude --help` 2.1.337 and the binary):
 #   --setting-sources ""     load no user/project/local settings files (the parser maps "" to
@@ -31,6 +34,7 @@ from pathlib import Path
 from lemma.adapters.base import ROLE_READ_ONLY, Adapter
 
 NO_WEB = ["WebFetch", "WebSearch"]
+EDIT_TOOLS = "Read,Grep,Glob,Edit,Write,Bash"
 EDIT_DENY = ["Bash(git push:*)", "Bash(git remote:*)"] + NO_WEB
 SANDBOX = {"sandbox": {
     "enabled": True,
@@ -57,9 +61,10 @@ class ClaudeAdapter(Adapter):
         if role in ROLE_READ_ONLY:
             a += ["--tools", "Read,Grep,Glob", "--disallowedTools", ",".join(NO_WEB)]
         else:
-            a += ["--settings", json.dumps(SANDBOX),
+            a += ["--restricted", "--tools", EDIT_TOOLS,
+                  "--settings", json.dumps(SANDBOX),
                   "--permission-mode", "acceptEdits",
-                  "--allowedTools", "Read,Grep,Glob,Edit,Write,Bash",
+                  "--allowedTools", EDIT_TOOLS,
                   "--disallowedTools", ",".join(EDIT_DENY)]
         return a, prompt
 

@@ -24,7 +24,7 @@ def test_claude_argv_read_only_vs_edit():
     b, _ = _argv("claude", "builder")
     assert b[b.index("--permission-mode") + 1] == "acceptEdits"
     assert b[b.index("--allowedTools") + 1] == "Read,Grep,Glob,Edit,Write,Bash"
-    assert "--tools" not in b
+    assert b[b.index("--tools") + 1] == "Read,Grep,Glob,Edit,Write,Bash"
 
 
 def test_codex_argv_uses_sandbox_and_out_file():
@@ -84,6 +84,11 @@ def test_claude_edit_role_sandbox_settings():
         assert "filesystem" not in sb
         assert a[a.index("--permission-mode") + 1] == "acceptEdits"
         assert a[a.index("--allowedTools") + 1] == "Read,Grep,Glob,Edit,Write,Bash"
+        # host smoke (2.1.337): without --restricted, acceptEdits + prompts none still let the
+        # Write tool create a file outside the worktree; --restricted confines file tools to
+        # the working directory and needs --tools to keep Bash
+        assert "--restricted" in a
+        assert a[a.index("--tools") + 1] == "Read,Grep,Glob,Edit,Write,Bash"
         denied = a[a.index("--disallowedTools") + 1].split(",")
         assert {"Bash(git push:*)", "Bash(git remote:*)", "WebFetch", "WebSearch"} <= set(denied)
         assert "bypassPermissions" not in a
@@ -95,6 +100,7 @@ def test_claude_read_only_role_no_web():
         assert a[a.index("--tools") + 1] == "Read,Grep,Glob"
         assert set(a[a.index("--disallowedTools") + 1].split(",")) == {"WebFetch", "WebSearch"}
         assert "--permission-mode" not in a and "--allowedTools" not in a
+        assert "--restricted" not in a  # would confine reads to cwd (diffs live outside)
 
 
 def test_claude_no_user_layers_mcp_or_prompts_every_role():
