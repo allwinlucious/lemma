@@ -9,4 +9,4 @@ Do not ask for more code than the task needs. Prefer fixes that delete.
 
 Ignore findings outside your lane: other reviewers cover requirements, regressions, robustness, security, tests & CI and performance.
 
-"Is every line needed?" adapted from ponytail (MIT).
+"Is every line needed?" adapted from DietrichGebert/ponytail (MIT).
