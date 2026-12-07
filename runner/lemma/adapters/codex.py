@@ -4,6 +4,9 @@ from __future__ import annotations
 # Edit roles: -s workspace-write (writes only in cwd) and network off through
 # -c sandbox_workspace_write.network_access=false (config key [sandbox_workspace_write]
 # network_access, found in the 0.172.0 binary's config schema; -c takes dotted TOML paths).
+# workspace-write also allows $TMPDIR and /tmp by default; the host smoke (enforce.sh) showed
+# a builder writing outside its worktree there, so exclude_tmpdir_env_var and
+# exclude_slash_tmp (same config table, both in the 0.172.0 binary) are set to true.
 # Every role: --ignore-user-config ("Do not load $CODEX_HOME/config.toml; auth still uses
 # CODEX_HOME", codex exec --help), so user MCP servers/hooks/profiles do not load.
 import json
@@ -25,7 +28,9 @@ class CodexAdapter(Adapter):
         if role in ROLE_READ_ONLY:
             a += ["-s", "read-only"]
         else:
-            a += ["-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=false"]
+            a += ["-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=false",
+                  "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+                  "-c", "sandbox_workspace_write.exclude_slash_tmp=true"]
         a += ["-o", str(out_file), "-"]
         return a, prompt
 

@@ -124,6 +124,9 @@ def test_codex_edit_role_network_off():
         assert a[a.index("-s") + 1] == "workspace-write"
         cs = [a[i + 1] for i, x in enumerate(a) if x == "-c"]
         assert "sandbox_workspace_write.network_access=false" in cs
+        # host smoke (0.172.0): $TMPDIR and /tmp are writable by default, outside the worktree
+        assert "sandbox_workspace_write.exclude_tmpdir_env_var=true" in cs
+        assert "sandbox_workspace_write.exclude_slash_tmp=true" in cs
     for role in sorted(ROLE_READ_ONLY):
         a, _ = _argv("codex", role)
         assert a[a.index("-s") + 1] == "read-only"
