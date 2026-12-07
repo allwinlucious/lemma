@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "lemma",
+  "description": "Cross-family test, build and review for AI coding agents.",
+  "owner": {
+    "name": "allwinlucious",
+    "url": "https://github.com/allwinlucious"
+  },
+  "plugins": [
+    {
+      "name": "lemma",
+      "description": "Plan with one model, then let fresh CLIs from other model families test, build and review it hands-off.",
+      "source": "./",
+      "version": "0.1.0"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "name": "lemma",
+  "version": "0.1.0",
+  "description": "Plan with one model, then let fresh CLIs from other model families test, build and review it hands-off.",
+  "author": {
+    "name": "allwinlucious",
+    "url": "https://github.com/allwinlucious"
+  },
+  "homepage": "https://github.com/allwinlucious/lemma",
+  "repository": "https://github.com/allwinlucious/lemma",
+  "license": "Apache-2.0",
+  "skills": "./skills/"
+}
