@@ -52,7 +52,7 @@ Success: a user installs Lemma in whichever CLI they prefer, plans a feature wit
 - **Goldfish invocation:** each goldfish is a fresh non-interactive CLI process (`claude -p`, `codex exec`, `agy -p`) with an explicit model and effort.
 - **Per-run permissions, never global (decided by the user).** Adapters pass exactly the permissions a role needs, for that run only, and never edit the user's CLI settings. Reviewers get read-only access. Builders can edit only inside their worktree. Examples: `agy --settings '<json allow-rules>'`, `codex exec -s read-only|workspace-write -C <dir>`, Claude Code's per-run allowed-tools flags. Bypass-everything flags are never used. Observed in a live test: headless `agy` silently denies any tool it isn't pre-approved for, so adapters must grant up front or put inputs in the prompt.
 - **Platforms:** macOS and Linux. Windows via WSL.
-- **License:** Apache 2.0. NOTICE credits EGM (Apache 2.0), yeameen/claude-code-review-council (MIT), DietrichGebert/ponytail (MIT) and addyosmani/agent-skills for adapted ideas and prompts. Nothing may suggest Lemma is a Google project.
+- **License:** Apache 2.0. NOTICE credits EGM (Apache 2.0), yeameen/claude-code-review-council (MIT), DietrichGebert/ponytail (MIT) and addyosmani/agent-skills for adapted ideas and prompts, and LiveBench (CC BY 4.0) for benchmark scores. Nothing may suggest Lemma is a Google project.
 
 ## 4. Approaches considered
 
@@ -142,6 +142,8 @@ Goldfish never receive the user's secrets or env files. Network is off wherever 
 
 - **Discovery at run time:** adapters list the models their CLI offers now (`agy models`; Codex's model list with descriptions and reasoning levels; Claude Code's accepted `--model` names), with their supported effort levels.
 - **Data, not code:** a shipped, editable data file maps model-name patterns to **family** (Claude, GPT, Gemini, …) and a default **tier** (strong / mid / fast), used when the CLI gives no metadata. User config overrides it. Unknown models are flagged at approval.
+- **Benchmark scores (LiveBench):** model strength comes from LiveBench's public leaderboard (`https://livebench.ai/data/<YYYYMMDD>/table.csv` and `categories.json`, CC BY 4.0, credited in NOTICE). Scores rank models per role: builder and fixer by long agentic, then coding; test-writer by coding and reasoning; reviewers and plan reviewers by reasoning and coding. Scores pick the model; effort still follows the task's difficulty and risk. Names are matched after dropping the CLI's effort suffix and normalising dots and dashes (`claude-opus-5-5-high` → `claude-opus-5.5`).
+- **Automatic refresh:** the lead refreshes the scores itself while preparing the lineup, with no command for the user to run. It refreshes when the local snapshot is older than 7 days or a discovered model has no score. The snapshot is stored per user (not in the repo), dated, with a copy shipped as the fallback. Only public leaderboard files are fetched; nothing about the user or the repo is sent. If the fetch fails (offline, site changed), the last snapshot is used and the approval shows its date. Models without a score fall back to the name-pattern tier and are flagged at approval. The runner itself never touches the network: the lineup is fixed at approval, so runs stay reproducible.
 - **Picking order (decided by the user):**
   1. a family different from the work's author (for the test-writer: different from the builder; for reviewers: different from the builder and fixer);
   2. the exact model and effort sized to the task's difficulty/risk (strong + high for hard or high-risk tasks, mid + medium for routine, fast + low for trivial; reviewers one step stronger than the builder they review);
@@ -200,7 +202,7 @@ The name "lemma" lives in one place (manifests are generated or checked against 
 
 ## 14. Decisions log
 
-**Decided by the user:** standalone approach C; the lead writes the plan with the user; goldfish build, test and review; auto-merge by default (configurable); PRs per task with a remote; tests and proper work submissions; CI as the verification gate; the CI policy in section 6; mandatory coverage and lint when the lead owns CI; model-picking order; the full panel for high-risk tasks; per-run permissions; no orphans; ponytail for builders; repo structured like ponytail; the name Lemma.
+**Decided by the user:** standalone approach C; the lead writes the plan with the user; goldfish build, test and review; auto-merge by default (configurable); PRs per task with a remote; tests and proper work submissions; CI as the verification gate; the CI policy in section 6; mandatory coverage and lint when the lead owns CI; model-picking order; LiveBench scores for model strength, refreshed automatically at planning time; the full panel for high-risk tasks; per-run permissions; no orphans; ponytail for builders; repo structured like ponytail; the name Lemma.
 
 **Calls made by Claude (adopted with the user's go-ahead):** Python 3 runner; sequential tasks in v1; test-writer per task on the task branch; lead goldfish for in-run judgement; work submission in run state; unanimity plus full-panel re-review; shared per-task budget of 2 and run repair limit of 2; local merge only when the base branch isn't checked out; `run.json` bound to approval; crash-safe intents; fake CLIs; cleanup rules.
 
