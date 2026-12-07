@@ -4,6 +4,8 @@ from __future__ import annotations
 # Edit roles: -s workspace-write (writes only in cwd) and network off through
 # -c sandbox_workspace_write.network_access=false (config key [sandbox_workspace_write]
 # network_access, found in the 0.172.0 binary's config schema; -c takes dotted TOML paths).
+# Every role: --ignore-user-config ("Do not load $CODEX_HOME/config.toml; auth still uses
+# CODEX_HOME", codex exec --help), so user MCP servers/hooks/profiles do not load.
 from lemma.adapters.base import ROLE_READ_ONLY, Adapter
 
 
@@ -15,7 +17,8 @@ class CodexAdapter(Adapter):
                 "network_off": True, "per_run_grants": True}
 
     def argv(self, role, slot, cwd, prompt, out_file, timeout_s):
-        a = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-C", str(cwd),
+        a = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
+             "-C", str(cwd),
              "-m", slot["model"], "-c", "model_reasoning_effort=%s" % slot["effort"]]
         if role in ROLE_READ_ONLY:
             a += ["-s", "read-only"]

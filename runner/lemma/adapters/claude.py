@@ -15,7 +15,16 @@ from __future__ import annotations
 # No sandbox.filesystem keys: the default sandbox write scope is the working directory (the
 # worktree) plus a per-user temp dir. Edit/Write tools run outside the sandbox; acceptEdits
 # auto-approves them only inside the working directory, other paths would need a prompt,
-# which a headless run cannot answer.
+# which a headless run cannot answer; --permission-prompts none makes that a hard deny.
+#
+# Every role (flags checked in `claude --help` 2.1.337 and the binary):
+#   --setting-sources ""     load no user/project/local settings files (the parser maps "" to
+#                            no sources; --settings and managed policy still apply), so
+#                            ~/.claude or <worktree>/.claude cannot widen permissions, add
+#                            hooks or allowWrite paths. Auth (OAuth/keychain) is not a settings
+#                            source; only an apiKeyHelper/env set in user settings is dropped.
+#   --strict-mcp-config      no MCP servers (none given via --mcp-config)
+#   --permission-prompts none  anything that would prompt is denied
 import json
 
 from lemma.adapters.base import ROLE_READ_ONLY, Adapter
@@ -40,7 +49,8 @@ class ClaudeAdapter(Adapter):
 
     def argv(self, role, slot, cwd, prompt, out_file, timeout_s):
         a = ["claude", "-p", "--model", slot["model"], "--effort", slot["effort"],
-             "--output-format", "text"]
+             "--output-format", "text", "--setting-sources", "", "--strict-mcp-config",
+             "--permission-prompts", "none"]
         if role in ROLE_READ_ONLY:
             a += ["--tools", "Read,Grep,Glob", "--disallowedTools", ",".join(NO_WEB)]
         else:

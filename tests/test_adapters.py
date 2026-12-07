@@ -80,7 +80,8 @@ def test_claude_edit_role_sandbox_settings():
         assert sb["allowUnsandboxedCommands"] is False
         assert sb["network"]["allowedDomains"] == []
         assert sb["network"]["strictAllowlist"] is True
-        assert "filesystem" not in sb  # writes stay at the default: the worktree (cwd) only
+        # no filesystem keys: Bash writes stay at the default scope, cwd plus a per-user temp dir
+        assert "filesystem" not in sb
         assert a[a.index("--permission-mode") + 1] == "acceptEdits"
         assert a[a.index("--allowedTools") + 1] == "Read,Grep,Glob,Edit,Write,Bash"
         denied = a[a.index("--disallowedTools") + 1].split(",")
@@ -94,6 +95,21 @@ def test_claude_read_only_role_no_web():
         assert a[a.index("--tools") + 1] == "Read,Grep,Glob"
         assert set(a[a.index("--disallowedTools") + 1].split(",")) == {"WebFetch", "WebSearch"}
         assert "--permission-mode" not in a and "--allowedTools" not in a
+
+
+def test_claude_no_user_layers_mcp_or_prompts_every_role():
+    for role in ALL_ROLES:
+        a, _ = _argv("claude", role)
+        assert a[a.index("--setting-sources") + 1] == ""
+        assert "--strict-mcp-config" in a and "--mcp-config" not in a
+        assert a[a.index("--permission-prompts") + 1] == "none"
+
+
+def test_codex_ignores_user_config_every_role():
+    for role in ALL_ROLES:
+        a, _ = _argv("codex", role)
+        assert "--ignore-user-config" in a
+        assert a.index("--ignore-user-config") < a.index("-")
 
 
 def test_codex_edit_role_network_off():
