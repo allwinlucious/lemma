@@ -1,0 +1,9 @@
+services:
+  test:
+    build: .
+    init: true
+    volumes:
+      - .:/src
+    environment:
+      PYTHONPATH: /src/runner
+    entrypoint: ["python", "-m", "pytest"]

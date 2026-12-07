@@ -1,0 +1,179 @@
+"""Sequential scheduler: tasks in dependency order, final integration gate, safe final merge.
+
+run() is idempotent so a resumed run can call it again: terminal tasks are skipped, a
+passed gate and a done final merge are not repeated, existing worktrees are reused.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from . import NAME, gitops
+from .manifest import task_order
+from .pipeline import (EXCLUDE, FINAL, SUBMISSION, SlotsExhausted, TaskPipeline, _bullets,
+                       paths)
+from .prompts import render
+
+
+class Scheduler:
+    def __init__(self, manifest: dict, store, sup, run_dir: Path, backoff_s: float = 30.0):
+        self.m = manifest
+        self.store = store
+        self.run_dir = Path(run_dir)
+        self.pipe = TaskPipeline(manifest, store, sup, run_dir, backoff_s=backoff_s)
+        p = paths(manifest)
+        self.repo, self.run_branch, self.run_wt = p["repo"], p["run_branch"], p["run_wt"]
+        self.base_wt = self.run_wt.parent / "_base"
+
+    # --- state helpers -----------------------------------------------------------
+
+    def _set_final(self, **fields) -> None:
+        st = self.store.load()
+        st["final"].update(fields)
+        self.store.save(st)
+
+    def _finish(self, result: str) -> str:
+        st = self.store.load()
+        st["result"] = result
+        self.store.save(st)
+        return result
+
+    def _note(self, tid: str, message: str) -> None:
+        notes = list(self.store.load()["tasks"][tid].get("notes") or [])
+        self.store.set_task(tid, notes=notes + [message])
+        self.store.log(tid, message)
+
+    # --- run -----------------------------------------------------------------------
+
+    def _ensure_run_branch(self) -> None:
+        gitops.ensure_excluded(self.repo)
+        if self.run_wt.exists():
+            return
+        gitops.git(self.repo, "worktree", "prune")
+        if gitops.git(self.repo, "branch", "--list", self.run_branch):
+            self.run_wt.parent.mkdir(parents=True, exist_ok=True)
+            gitops.git(self.repo, "worktree", "add", "-q", str(self.run_wt), self.run_branch)
+        else:
+            gitops.add_worktree(self.repo, self.run_wt, self.run_branch, self.m["base_branch"])
+
+    def run(self) -> str:
+        if self.store.load()["final"].get("merge") == "merged":
+            # done; finish cleanup in case a crash came between the merge and the cleanup
+            gitops.remove_worktree(self.repo, self.run_wt, delete_branch=self.run_branch)
+            if self.store.intent() is not None:
+                self.store.clear_intent()
+            return self._finish("complete")
+        self._ensure_run_branch()
+        for tid in task_order(self.m):
+            self._run_task(tid)
+        states = [t["state"] for t in self.store.load()["tasks"].values()]
+        merged = states.count("merged")
+        if merged < len(states):
+            return self._finish("partial" if merged else "failed")
+        if self.store.load()["final"].get("state") != "passed" and not self.final_gate():
+            return self._finish("failed")
+        self.final_merge()
+        return self._finish("complete")
+
+    def _run_task(self, tid: str) -> None:
+        tasks = self.store.load()["tasks"]
+        state = tasks[tid]["state"]
+        if state in ("merged", "failed"):
+            return
+        task = next(t for t in self.m["tasks"] if t["id"] == tid)
+        waiting = [d for d in task.get("depends_on") or [] if tasks[d]["state"] != "merged"]
+        if waiting:
+            if state != "blocked":
+                self.store.set_task(tid, state="blocked")
+                self._note(tid, "blocked: dependency %s not merged" % ", ".join(waiting))
+            return
+        try:
+            self.pipe.execute(tid)
+        except gitops.GitError as e:
+            self.store.set_task(tid, state="failed")
+            self._note(tid, "git error: %s" % e)
+
+    # --- final gate ------------------------------------------------------------------
+
+    def final_gate(self) -> bool:
+        report = self.run_dir / "final-gate.txt"
+        tasks = _bullets(["%s: %s" % (t["id"], t.get("title", "")) for t in self.m["tasks"]])
+        reqs = _bullets(["%s: %s" % (r["id"], r.get("text", ""))
+                         for r in self.m.get("requirements", [])])
+        prompt = render("integration_test_writer",
+                        integration_test_spec=self.m.get("integration_test_spec", ""),
+                        requirements=reqs, tasks=tasks)
+        self._set_final(state="running")
+        before = gitops.head(self.run_wt, "HEAD")
+        try:
+            self.pipe.call_slot(FINAL, "test_writer", None, self.m["lineup"][FINAL]["test_writer"],
+                                self.run_wt, prompt, self.m["lead"]["family"])
+        except SlotsExhausted as e:
+            report.write_text("no independent model available for %s\n" % e.role,
+                              encoding="utf-8")
+            self._set_final(state="failed")
+            return False
+        if (self.run_wt / SUBMISSION).exists():
+            (self.run_wt / SUBMISSION).unlink()
+        committed = gitops.commit_all(self.run_wt, "%s(final): integration tests" % NAME,
+                                      EXCLUDE)
+        if committed is None and self.m.get("integration_test_spec"):
+            report.write_text("no integration tests written\n", encoding="utf-8")
+            self._set_final(state="failed")
+            self.store.log(FINAL, "final gate failed: no integration tests written")
+            return False
+        status = gitops.git(self.run_wt, "diff", "--name-status", "%s..HEAD" % before)
+        changed = "files changed by the integration test-writer:\n%s\n\n" % (status or "(none)")
+        touched = [l for l in status.splitlines() if l and not l.startswith("A")]
+        if touched:  # only new test files are allowed: edits to existing ones go unreviewed
+            report.write_text(changed + "existing files modified or deleted (not allowed):\n%s\n"
+                              % "\n".join(touched), encoding="utf-8")
+            self._set_final(state="failed")
+            self.store.log(FINAL, "final gate failed: test-writer changed existing files")
+            return False
+        green, output = self.pipe._checks(self.run_wt)
+        report.write_text(changed + (output if not green else "all checks passed") + "\n",
+                          encoding="utf-8")
+        self._set_final(state="passed" if green else "failed")
+        self.store.log(FINAL, "final gate %s" % ("passed" if green else "failed"))
+        return green
+
+    # --- final merge -----------------------------------------------------------------
+
+    def final_merge(self) -> str:
+        if self.store.load()["final"].get("merge") == "merged":
+            return "merged"
+        base = self.m["base_branch"]
+        command = "git merge --no-ff %s" % self.run_branch
+        if self.m.get("merge") == "manual":
+            return self._leave(command, "manual")
+        gitops.remove_worktree(self.repo, self.base_wt)  # our own leftover holds base otherwise
+        if base in gitops.checked_out_branches(self.repo):
+            return self._leave(command, "base checked out")
+        if not gitops.is_ancestor(self.repo, gitops.head(self.repo, base), self.run_branch):
+            return self._leave(command, "base moved; re-verify")  # the gate never saw it
+        self.store.record_intent("merge_final", base=base,
+                                 expected=gitops.head(self.repo, base),
+                                 run_head=gitops.head(self.repo, self.run_branch))
+        self.base_wt.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            gitops.git(self.repo, "worktree", "add", "-q", str(self.base_wt), base)
+            gitops.merge_into(self.base_wt, self.run_branch,
+                              "%s: merge %s" % (NAME, self.run_branch))
+        except (gitops.GitError, gitops.MergeConflict) as e:
+            gitops.remove_worktree(self.repo, self.base_wt)
+            self.store.clear_intent()
+            reason = ("merge conflict" if isinstance(e, gitops.MergeConflict)
+                      else "worktree add failed")
+            return self._leave(command, reason, str(e))
+        gitops.remove_worktree(self.repo, self.base_wt)
+        self._set_final(merge="merged")
+        self.store.clear_intent()
+        gitops.remove_worktree(self.repo, self.run_wt, delete_branch=self.run_branch)
+        self.store.log(FINAL, "merged %s into %s" % (self.run_branch, base))
+        return "merged"
+
+    def _leave(self, command: str, reason: str, detail: str = "") -> str:
+        self._set_final(merge="left", merge_command=command, merge_reason=reason)
+        self.store.log(FINAL, "run branch left for you (%s%s): %s"
+                       % (reason, ": " + detail if detail else "", command))
+        return "left"
