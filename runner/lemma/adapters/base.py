@@ -8,6 +8,7 @@ from enum import Enum
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from lemma.envpolicy import goldfish_env
 from lemma.proc import Result, Supervisor
 
 ROLE_READ_ONLY = {"reviewer", "blind_reviewer", "lead"}
@@ -64,7 +65,8 @@ class Adapter:
         out_file = tmp / "out.txt"
         argv, stdin = self.argv(role, slot, cwd, prompt, out_file, timeout_s)
         try:
-            raw = sup.run(argv, cwd, timeout_s, stdin=stdin)
+            raw = sup.run(argv, cwd, timeout_s, stdin=stdin,
+                          env=goldfish_env(self.cli), replace_env=True)
             output = self.read_output(raw, out_file)
         finally:
             shutil.rmtree(str(tmp), ignore_errors=True)

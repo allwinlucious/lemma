@@ -64,13 +64,15 @@ def fake_path(tmp_path):
     def factory(scenario):
         bindir = tmp_path / "fakebin"
         bindir.mkdir(exist_ok=True)
-        for name in ("claude", "codex", "agy"):
-            shim = bindir / name
-            shim.write_text('#!/bin/sh\nexec python3 "%s" "$0" "$@"\n' % fake)
-            shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         scen = tmp_path / "scenario.json"
         scen.write_text(json.dumps(scenario))
         log = tmp_path / "fake.log"
+        # control vars are baked into the shim: goldfish envs are allowlisted and drop them
+        for name in ("claude", "codex", "agy"):
+            shim = bindir / name
+            shim.write_text('#!/bin/sh\nLEMMA_FAKE_SCENARIO="%s" LEMMA_FAKE_LOG="%s" '
+                            'exec python3 "%s" "$0" "$@"\n' % (scen, log, fake))
+            shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         return {"PATH": "%s:%s" % (bindir, os.environ["PATH"]),
                 "LEMMA_FAKE_SCENARIO": str(scen), "LEMMA_FAKE_LOG": str(log)}
     return factory

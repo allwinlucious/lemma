@@ -103,9 +103,11 @@ class Supervisor:
     # --- running ---------------------------------------------------------
 
     def run(self, argv: List[str], cwd: Path, timeout_s: float,
-            stdin: Optional[str] = None, env: Optional[dict] = None) -> Result:
-        """Run argv in its own process group. `env` is merged over os.environ."""
-        full_env = None if env is None else {**os.environ, **env}
+            stdin: Optional[str] = None, env: Optional[dict] = None,
+            replace_env: bool = False) -> Result:
+        """Run argv in its own process group. `env` is merged over os.environ, or is the
+        whole environment when `replace_env`."""
+        full_env = env if replace_env else (None if env is None else {**os.environ, **env})
         start = time.monotonic()
         try:
             with self._lock:

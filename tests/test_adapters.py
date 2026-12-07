@@ -89,11 +89,13 @@ class EnvSup(Supervisor):
         self.env = env
         self.prompt_size = None
 
-    def run(self, argv, cwd, timeout_s, stdin=None, env=None):
+    def run(self, argv, cwd, timeout_s, stdin=None, env=None, replace_env=False):
         pf = Path(cwd) / ".lemma-prompt.md"
         if pf.exists():
             self.prompt_size = pf.stat().st_size
-        return super().run(argv, cwd, timeout_s, stdin=stdin, env=self.env)
+        return super().run(argv, cwd, timeout_s, stdin=stdin,
+                             env=dict(env, PATH=self.env["PATH"]) if env is not None else self.env,
+                             replace_env=replace_env)
 
 
 def _cwd(tmp_path):
