@@ -111,7 +111,7 @@ def _strs(label, items, problems):
     return out
 
 
-def _check_lineup_task(tid, t, entry, problems):
+def _check_lineup_task(tid, t, entry, problems, degraded=False):
     builders = []
     if "builder" in entry:
         builders = _slot_list("lineup.%s.builder" % tid, entry["builder"], problems)
@@ -122,7 +122,8 @@ def _check_lineup_task(tid, t, entry, problems):
         writers = _slot_list("lineup.%s.test_writer" % tid, entry["test_writer"], problems)
     else:
         problems.append("lineup.%s.test_writer is missing" % tid)
-    bfam = builders[0]["family"] if builders else None
+    # degraded (single family): independence is relaxed, reported elsewhere
+    bfam = builders[0]["family"] if builders and not degraded else None
     for s in writers:
         if s["family"] == bfam:
             problems.append("independence: lineup.%s.test_writer family %s equals builder family" % (tid, bfam))
@@ -225,6 +226,11 @@ def validate(data):
     if _find_cycle(deps):
         problems.append("tasks have a dependency cycle")
 
+    degraded = data.get("degraded", False)
+    if not isinstance(degraded, bool):
+        problems.append("degraded must be true or false")
+        degraded = False
+
     lineup = data.get("lineup")
     if not isinstance(lineup, dict):
         problems.append("lineup must be an object")
@@ -237,13 +243,13 @@ def validate(data):
         if not isinstance(entry, dict):
             problems.append("lineup.%s is missing or not an object" % tid)
             continue
-        _check_lineup_task(tid, t, entry, problems)
+        _check_lineup_task(tid, t, entry, problems, degraded)
     final = lineup.get("_final")
     if not isinstance(final, dict) or "test_writer" not in final:
         problems.append("lineup._final.test_writer is required")
     else:
         for s in _slot_list("lineup._final.test_writer", final["test_writer"], problems):
-            if s["family"] == lead_fam:
+            if s["family"] == lead_fam and not degraded:
                 problems.append("independence: lineup._final.test_writer family %s equals lead family"
                                 % lead_fam)
     return problems

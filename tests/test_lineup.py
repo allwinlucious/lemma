@@ -1,0 +1,184 @@
+from lemma import lineup, manifest
+from lemma.adapters.base import ModelInfo
+from lemma.config import DEFAULTS
+import copy
+
+ALL = ["low", "medium", "high", "xhigh", "max"]
+LEAD = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
+
+
+def model(mid, cli, family, tier="strong", efforts=ALL, base=None):
+    return ModelInfo(mid, cli, family, tier, base or mid, list(efforts))
+
+
+def row(v):
+    return {"long_agentic": v, "coding": v, "reasoning": v}
+
+
+SCORES = {"models": {"gpt-6.2-astra": row(90), "claude-opus-5.5": row(80),
+                     "gemini-4-neon": row(70), "gpt-6.2-sol": row(60)}}
+
+AVAIL = [model("gpt-6.2-astra", "codex", "gpt"),
+         model("gpt-6.2-sol", "codex", "gpt", "mid"),
+         model("claude-opus-5-5", "claude", "claude"),
+         model("gemini-4-neon", "agy", "gemini")]
+
+
+def cfg(**kw):
+    c = copy.deepcopy(DEFAULTS)
+    c.update(kw)
+    return c
+
+
+def yes(cli, role):
+    return True
+
+
+def task(tid="T1", risk="routine", **kw):
+    return dict({"id": tid, "risk": risk}, **kw)
+
+
+def slots_of(entry):
+    yield from entry["test_writer"]
+    for s in entry["reviewers"].values():
+        yield from s
+
+
+def test_reviewers_and_test_writer_differ_from_builder_family():
+    r = lineup.propose([task(risk="high")], LEAD, AVAIL, SCORES, cfg(), yes)
+    e = r["lineup"]["T1"]
+    assert e["builder"][0]["model"] == "gpt-6.2-astra"
+    assert all(s["family"] != "gpt" for s in slots_of(e))
+    assert all(s["family"] != "claude" for s in r["lineup"]["_final"]["test_writer"])
+    assert r["degraded"] is False
+
+
+def test_effort_follows_risk_and_reviewers_one_step_up():
+    avail = [model("gpt-6.2-astra", "codex", "gpt", efforts=["low", "medium", "high"]),
+             model("claude-opus-5-5", "claude", "claude", efforts=ALL),
+             model("gemini-4-neon", "agy", "gemini", efforts=["medium", "high"])]
+    for risk, b, rev_claude in (("trivial", "low", "medium"), ("routine", "medium", "high"),
+                                ("high", "high", "xhigh")):
+        r = lineup.propose([task(risk=risk)], LEAD, avail, SCORES, cfg(), yes)
+        e = r["lineup"]["T1"]
+        assert e["builder"][0]["effort"] == b
+        assert e["reviewers"]["requirements_logic"][0]["effort"] == rev_claude
+    # gemini supports no step above high: keeps its clamped effort
+    r = lineup.propose([task(risk="high")], LEAD, avail[::2], SCORES, cfg(), yes)
+    assert r["lineup"]["T1"]["reviewers"]["requirements_logic"][0]["effort"] == "high"
+    # trivial wants low; gemini has no low: nearest higher (and one step up from builder's low)
+    r = lineup.propose([task(risk="trivial")], LEAD, avail[::2], SCORES, cfg(), yes)
+    assert r["lineup"]["T1"]["test_writer"][0]["effort"] == "medium"
+    # config overrides the risk effort
+    r = lineup.propose([task(risk="routine")], LEAD, avail, SCORES,
+                       cfg(efforts={"trivial": "low", "routine": "high", "high": "high"}), yes)
+    assert r["lineup"]["T1"]["builder"][0]["effort"] == "high"
+
+
+def test_ties_balance_across_clis():
+    avail = [model("gpt-6.2-astra", "codex", "gpt"),
+             model("claude-opus-5-5", "claude", "claude"),
+             model("claude-opus-5-5", "agy", "claude")]
+    r = lineup.propose([task()], LEAD, avail, SCORES, cfg(), yes)
+    e = r["lineup"]["T1"]
+    clis = [e["test_writer"][0]["cli"], e["reviewers"]["requirements_logic"][0]["cli"],
+            e["reviewers"]["tests_ci"][0]["cli"]]
+    assert clis == ["agy", "claude", "agy"]
+    # the same inputs in another order give the same lineup
+    assert lineup.propose([task()], LEAD, avail[::-1], SCORES, cfg(), yes) == r
+
+
+def test_fallbacks_keep_independence():
+    avail = AVAIL + [model("claude-sonnet-5", "claude", "claude", "mid"),
+                     model("gemini-4-hydrogen", "agy", "gemini", "mid"),
+                     model("claude-haiku-5", "agy", "claude", "fast"),
+                     model("gpt-6.2-luna", "codex", "gpt", "fast")]
+    r = lineup.propose([task(risk="high")], LEAD, avail, SCORES, cfg(), yes)
+    e = r["lineup"]["T1"]
+    assert all(len(v) == 3 for v in [e["builder"], e["test_writer"]] + list(e["reviewers"].values()))
+    assert all(s["family"] == "gpt" for s in e["builder"])
+    assert all(s["family"] != "gpt" for s in slots_of(e))
+    for v in [e["builder"], e["test_writer"]] + list(e["reviewers"].values()):
+        assert len({(s["cli"], s["model"]) for s in v}) == len(v)
+    assert all(s["family"] != "claude" for s in r["lineup"]["_final"]["test_writer"])
+
+
+def test_unscored_model_uses_pattern_tier_and_is_flagged():
+    avail = AVAIL + [model("gemini-9-argon", "agy", "gemini", "strong")]
+    r = lineup.propose([task()], LEAD, avail, SCORES, cfg(), yes)
+    # tier strong -> 70 beats nothing scored higher than 80, so claude stays first
+    assert r["lineup"]["T1"]["test_writer"][0]["model"] == "claude-opus-5-5"
+    assert any("gemini-9-argon" in n and "unscored" in n for n in r["notes"])
+    # with no scores at all the tier decides: strong (70) beats mid (55)
+    r = lineup.propose([task()], LEAD, AVAIL[:3], {"models": {}}, cfg(), yes)
+    assert r["lineup"]["T1"]["builder"][0]["model"] == "claude-opus-5-5"
+    assert [s["model"] for s in r["lineup"]["T1"]["test_writer"]] == ["gpt-6.2-astra",
+                                                                      "gpt-6.2-sol"]
+
+
+def test_single_family_is_degraded_and_flagged():
+    avail = [model("claude-opus-5-5", "claude", "claude"),
+             model("claude-sonnet-5", "claude", "claude", "mid")]
+    r = lineup.propose([task()], LEAD, avail, SCORES, cfg(), yes)
+    assert r["degraded"] is True
+    assert "single family: no cross-family check" in r["notes"]
+    assert r["lineup"]["T1"]["test_writer"][0]["family"] == "claude"
+
+
+def test_banned_and_unenforceable_models_never_used():
+    avail = AVAIL + [model("mystery-1", "agy", None, None),
+                     model("claude-sonnet-5", "claude", "claude", "mid")]
+
+    def enforce(cli, role):
+        return not (cli == "agy" and role in ("reviewer", "blind_reviewer"))
+
+    r = lineup.propose([task(risk="high")], LEAD, avail, SCORES,
+                       cfg(ban_models=["gpt-6.2-astra"], ban_families=["claude"]), enforce)
+    e = r["lineup"]["T1"]
+    used = [(s["cli"], s["model"]) for s in e["builder"]] + [(s["cli"], s["model"]) for s in slots_of(e)]
+    assert ("codex", "gpt-6.2-astra") not in used
+    assert all(m != "mystery-1" for _, m in used)
+    assert all(s["family"] != "claude" for s in list(slots_of(e)) + e["builder"])
+    assert all(s["cli"] != "agy" for v in e["reviewers"].values() for s in v)
+    assert any("mystery-1" in n and "unknown family" in n for n in r["notes"])
+
+
+def test_high_risk_gets_full_panel():
+    tasks = [task("T1", "high"), task("T2", "routine"), task("T3", "trivial"),
+             task("T4", "routine", performance=True)]
+    r = lineup.propose(tasks, LEAD, AVAIL, SCORES, cfg(), yes)
+    assert r["panels"]["T1"] == ["requirements_logic", "regression", "robustness_blind",
+                                 "security", "tests_ci"]
+    assert r["panels"]["T2"] == ["requirements_logic", "tests_ci"]
+    assert r["panels"]["T3"] == ["requirements_logic"]
+    assert r["panels"]["T4"] == ["requirements_logic", "tests_ci", "performance"]
+    assert sorted(r["lineup"]["T1"]["reviewers"]) == sorted(r["panels"]["T1"])
+    assert lineup.PANELS["high"] == ["requirements_logic", "regression", "robustness_blind",
+                                     "security", "tests_ci"]
+
+
+def test_pin_puts_model_first_when_independent():
+    pin = {"reviewer": ["gemini-4-neon", "gpt-6.2-sol"], "builder": ["claude-opus-5-5"]}
+    r = lineup.propose([task()], LEAD, AVAIL, SCORES, cfg(pin=pin), yes)
+    e = r["lineup"]["T1"]
+    assert e["builder"][0]["model"] == "claude-opus-5-5"
+    assert e["reviewers"]["tests_ci"][0]["model"] == "gemini-4-neon"
+    pin = {"reviewer": ["gpt-6.2-sol"]}
+    r = lineup.propose([task()], LEAD, AVAIL, SCORES, cfg(pin=pin), yes)
+    assert all(s["family"] != "gpt" for s in r["lineup"]["T1"]["reviewers"]["tests_ci"])
+    assert any("gpt-6.2-sol" in n and "pin" in n for n in r["notes"])
+
+
+def _manifest(make_manifest, r, tasks):
+    full = [dict(t, title=t["id"], depends_on=[], requirements=["R1"], brief="b",
+                 test_spec="s", panel=r["panels"][t["id"]]) for t in tasks]
+    return make_manifest(tasks=full, lineup=r["lineup"], lead=LEAD, degraded=r["degraded"])
+
+
+def test_result_validates_as_manifest(make_manifest):
+    tasks = [task("T1", "high"), task("T2", "trivial", performance=True)]
+    r = lineup.propose(tasks, LEAD, AVAIL, SCORES, cfg(), yes)
+    assert manifest.validate(_manifest(make_manifest, r, tasks)) == []
+    solo = [model("claude-opus-5-5", "claude", "claude")]
+    r = lineup.propose(tasks, LEAD, solo, SCORES, cfg(), yes)
+    assert manifest.validate(_manifest(make_manifest, r, tasks)) == []

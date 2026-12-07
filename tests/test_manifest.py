@@ -244,3 +244,19 @@ def test_bad_limit_values_rejected(make_manifest, key, value):
 
 def test_limits_must_be_object(make_manifest):
     assert has(validate(make_manifest(limits=[2])), "limits")
+
+
+# --- Plan 2: degraded mode ---
+
+def test_degraded_skips_independence_and_must_be_bool(make_manifest):
+    m = make_manifest()
+    m["lineup"]["T1"]["test_writer"][0]["family"] = "gpt"
+    m["lineup"]["T1"]["reviewers"]["tests_ci"][0]["family"] = "gpt"
+    m["lineup"]["_final"]["test_writer"][0]["family"] = "claude"
+    assert has(validate(m), "independence")
+    m["degraded"] = True
+    assert validate(m) == []
+    m["degraded"] = False
+    assert has(validate(m), "independence")
+    m["degraded"] = "yes"
+    assert has(validate(m), "degraded")

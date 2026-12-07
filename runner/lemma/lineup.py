@@ -1,0 +1,174 @@
+"""Lineup proposer: which CLI + model + effort fills every slot, with ordered fallbacks.
+
+Picking order (spec section 9): family independence first, then score (LiveBench role score,
+or the name-pattern tier when unscored) with effort sized to the task's risk, then the CLI
+with the fewest slots so far, then the CLI name and model id (deterministic).
+"""
+from __future__ import annotations
+
+from typing import Callable, Dict, List, Optional
+
+from lemma.adapters.base import ModelInfo
+from lemma.config import EFFORTS, RISKS
+from lemma.scores import load_weights, resolve, role_score
+
+PANELS = {"trivial": ["requirements_logic"],
+          "routine": ["requirements_logic", "tests_ci"],
+          "high": ["requirements_logic", "regression", "robustness_blind", "security",
+                   "tests_ci"]}
+FALLBACKS = 2
+SINGLE_FAMILY_NOTE = "single family: no cross-family check"
+
+
+class LineupError(Exception):
+    pass
+
+
+def panel_for(task: dict) -> List[str]:
+    panel = list(PANELS[task["risk"]])
+    if task.get("performance") is True:
+        panel.append("performance")
+    return panel
+
+
+def _reviewer_role(persona: str) -> str:
+    return "blind_reviewer" if persona == "robustness_blind" else "reviewer"
+
+
+def clamp_effort(target: str, efforts: List[str]) -> str:
+    """The target if supported, else the nearest lower supported effort, else the nearest higher."""
+    known = [e for e in efforts if e in EFFORTS]
+    if not known or target in known:
+        return target
+    t = EFFORTS.index(target)
+    lower = [e for e in known if EFFORTS.index(e) < t]
+    if lower:
+        return max(lower, key=EFFORTS.index)
+    return min(known, key=EFFORTS.index)
+
+
+def step_up_effort(builder_effort: str, target: str, efforts: List[str]) -> str:
+    """The model's next supported effort above the builder's; else its clamped target effort."""
+    b = EFFORTS.index(builder_effort) if builder_effort in EFFORTS else -1
+    higher = [e for e in efforts if e in EFFORTS and EFFORTS.index(e) > b]
+    if higher:
+        return min(higher, key=EFFORTS.index)
+    return clamp_effort(target, efforts)
+
+
+class _Proposer:
+    def __init__(self, available, scores, config, can_enforce):
+        self.scores = scores
+        self.config = config
+        self.can_enforce = can_enforce
+        self.notes: List[str] = []
+        self.load: Dict[str, int] = {}
+        self._score_cache: Dict[tuple, float] = {}
+        weights = load_weights()
+        self.tier_scores = weights["_tier_scores"]
+        banned_models = set(config.get("ban_models") or [])
+        banned_fams = set(config.get("ban_families") or [])
+        usable = []
+        for m in sorted(available, key=lambda m: (m.cli, m.id)):
+            if not m.family:
+                self.note("%s (%s): unknown family, not used" % (m.id, m.cli))
+            elif m.id in banned_models or m.base in banned_models or m.family in banned_fams:
+                continue
+            else:
+                usable.append(m)
+        self.models = usable
+        self.degraded = len({m.family for m in usable}) == 1
+        if self.degraded:
+            self.note(SINGLE_FAMILY_NOTE)
+
+    def note(self, text: str) -> None:
+        if text not in self.notes:
+            self.notes.append(text)
+
+    def score(self, m: ModelInfo, role: str) -> float:
+        key = (m.cli, m.id, role)
+        if key not in self._score_cache:
+            name = resolve(self.scores, m)
+            s = role_score(self.scores, name, role) if name else None
+            if s is None:
+                s = float(self.tier_scores.get(m.tier or "", min(self.tier_scores.values())))
+                self.note("%s (%s): unscored, using tier %s (%g)"
+                          % (m.id, m.cli, m.tier or "unknown", s))
+            self._score_cache[key] = s
+        return self._score_cache[key]
+
+    def pick(self, role: str, ok: Callable[[ModelInfo], bool], effort: Callable[[ModelInfo], str],
+             label: str, same_family: bool = False) -> List[dict]:
+        """Primary + up to FALLBACKS slots for role; every slot passes ok. same_family keeps
+        the fallbacks in the primary's family (builder: reviewers stay independent of it)."""
+        cands = [m for m in self.models if self.can_enforce(m.cli, role)]
+        if not cands:
+            raise LineupError("%s: no available model's CLI can enforce the %s role"
+                              % (label, role))
+        cands.sort(key=lambda m: (-self.score(m, role), self.load.get(m.cli, 0), m.cli, m.id))
+        pinned = []
+        for pid in (self.config.get("pin") or {}).get(role, []):
+            hits = [m for m in cands if pid in (m.id, m.base)]
+            if not hits:
+                self.note("pin %s for %s: not available, ignored" % (pid, role))
+            for m in hits:
+                if ok(m):
+                    if m not in pinned:
+                        pinned.append(m)
+                else:
+                    self.note("pin %s for %s (%s): breaks family independence, ignored"
+                              % (pid, role, label))
+        chosen = pinned + [m for m in cands if m not in pinned and ok(m)]
+        if not chosen:
+            raise LineupError("%s: no model keeps family independence for the %s role"
+                              % (label, role))
+        if same_family and not self.degraded:
+            chosen = [m for m in chosen if m.family == chosen[0].family]
+        chosen = chosen[:1 + FALLBACKS]
+        self.load[chosen[0].cli] = self.load.get(chosen[0].cli, 0) + 1
+        return [{"cli": m.cli, "model": m.id, "effort": effort(m), "family": m.family}
+                for m in chosen]
+
+    def other_family(self, family: str) -> Callable[[ModelInfo], bool]:
+        if self.degraded:
+            return lambda m: True
+        return lambda m: m.family != family
+
+
+def propose(tasks: List[dict], lead: dict, available: List[ModelInfo], scores: dict,
+            config: dict, can_enforce: Callable[[str, str], bool]) -> dict:
+    p = _Proposer(available, scores, config, can_enforce)
+    if not p.models:
+        raise LineupError("no usable model available")
+    efforts = config["efforts"]
+    lineup: dict = {}
+    panels: Dict[str, List[str]] = {}
+    for t in tasks:
+        tid, risk = t["id"], t.get("risk")
+        if risk not in RISKS:
+            raise LineupError("task %s: risk must be one of %s" % (tid, "|".join(RISKS)))
+        target = efforts[risk]
+
+        def clamped(m, target=target):
+            return clamp_effort(target, m.efforts)
+
+        builder = p.pick("builder", lambda m: True, clamped, "lineup.%s.builder" % tid,
+                         same_family=True)
+        bfam, beff = builder[0]["family"], builder[0]["effort"]
+        indep = p.other_family(bfam)
+        writer = p.pick("test_writer", indep, clamped, "lineup.%s.test_writer" % tid)
+
+        def stepped(m, target=target, beff=beff):
+            return step_up_effort(beff, target, m.efforts)
+
+        panels[tid] = panel_for(t)
+        reviewers = {persona: p.pick(_reviewer_role(persona), indep, stepped,
+                                     "lineup.%s.reviewers.%s" % (tid, persona))
+                     for persona in panels[tid]}
+        lineup[tid] = {"test_writer": writer, "builder": builder, "reviewers": reviewers}
+    top = max((RISKS.index(t["risk"]) for t in tasks), default=RISKS.index("routine"))
+    final_target = efforts[RISKS[top]]
+    lineup["_final"] = {"test_writer": p.pick(
+        "test_writer", p.other_family(lead["family"]),
+        lambda m: clamp_effort(final_target, m.efforts), "lineup._final.test_writer")}
+    return {"lineup": lineup, "panels": panels, "degraded": p.degraded, "notes": p.notes}
