@@ -144,9 +144,15 @@ class _Proposer:
             chosen = [m for m in chosen if m.family == chosen[0].family]
         chosen = chosen[:1 + FALLBACKS]
         self.load[chosen[0].cli] = self.load.get(chosen[0].cli, 0) + 1
-        # efforts: the model's listed efforts (agy turns model + effort into one id with them)
-        return [{"cli": m.cli, "model": m.id, "effort": effort(m), "family": m.family,
-                 "efforts": list(m.efforts)} for m in chosen]
+        slots = []
+        for m in chosen:
+            slot = {"cli": m.cli, "model": m.id, "effort": effort(m), "family": m.family,
+                    "efforts": list(m.efforts)}
+            if m.cli == "agy" and not m.efforts:
+                # Preserve the offered ID independently of the slot's effort metadata.
+                slot["bare_model"] = m.id
+            slots.append(slot)
+        return slots
 
     def other_family(self, family: str) -> Callable[[ModelInfo], bool]:
         if self.degraded:

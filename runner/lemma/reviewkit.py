@@ -38,13 +38,17 @@ def run_persona(sup, role: str, persona: str, slots: List[dict], cwd: Path, prom
         notes.append("%s: %s -> %s (%s)" % (persona, slot_name(ev["from"]),
                                             slot_name(ev["to"]), ev["reason"]))
 
+    def note(message: str) -> None:
+        if message not in notes:
+            notes.append(message)
+
     report = Path(out_dir) / ("%s.md" % persona)
     slot, verdict, output = None, None, ""
     outcome = None
     try:
         for _ in range(1 + int(verdict_retries)):
             res, slot = call_with_fallback(sup, role, persona, slots, cwd, prompt, timeout_s,
-                                           excluded, backoff_s, record=record, log=notes.append,
+                                           excluded, backoff_s, record=record, log=note,
                                            read_dirs=read_dirs, unavailable=unavailable,
                                            log_dir=out_dir)
             output = res.output

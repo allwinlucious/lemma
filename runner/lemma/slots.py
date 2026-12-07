@@ -12,6 +12,7 @@ from .adapters.base import RunResult, RunStatus, diagnostic_stdout, write_failur
 from .families import independent
 
 RETRY_SAME = (RunStatus.RATE_LIMITED, RunStatus.TIMEOUT)  # retried after backoff_s
+_MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
 
 
 class SlotsExhausted(Exception):
@@ -22,12 +23,20 @@ class SlotsExhausted(Exception):
 
 
 def distant_reset(text: str, timeout_s: int, now: datetime) -> bool:
-    match = re.search(r"try again at (1[0-2]|0?[1-9]):([0-5]\d) (AM|PM)\b", text, re.I)
+    match = re.search(r"try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th)?, (\d{4}) )?"
+                      r"(1[0-2]|0?[1-9]):([0-5]\d) (AM|PM)\b", text, re.I)
     if not match:
         return False
-    hour = int(match[1]) % 12 + (12 if match[3].upper() == "PM" else 0)
-    reset = now.replace(hour=hour, minute=int(match[2]), second=0, microsecond=0)
-    if reset < now.replace(second=0, microsecond=0):
+    month, day, year, hour, minute, period = match.groups()
+    hour = int(hour) % 12 + (12 if period.upper() == "PM" else 0)
+    reset = now.replace(hour=hour, minute=int(minute), second=0, microsecond=0)
+    if month:
+        try:
+            reset = reset.replace(year=int(year), month=_MONTHS.index(month.lower()) + 1,
+                                  day=int(day))
+        except ValueError:
+            return False
+    elif reset < now.replace(second=0, microsecond=0):
         reset += timedelta(days=1)
     return (reset - now).total_seconds() > timeout_s
 
@@ -59,7 +68,6 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
     tried = False
     failed = None
     unavailable = set() if unavailable is None else unavailable
-    skipped_unavailable = False
     for slot in slots:
         bad = [f for f in excluded_families if not independent(slot, {"family": f})]
         if bad:
@@ -71,7 +79,9 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
         cli = (slot["cli"], None)
         if model in unavailable or cli in unavailable:
             say("%s: skipped %s (unavailable for this run)" % (key, slot_name(slot)))
-            skipped_unavailable = True
+            if failed is None:
+                failed = {"role": role, "persona": persona, "from": slot,
+                          "reason": RunStatus.UNAVAILABLE.value}
             continue
         if failed is not None and record is not None:
             record(dict(failed, to=slot))
@@ -90,7 +100,8 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
             else:
                 if res.status == RunStatus.OK:
                     return res, slot
-                reason, stdout, stderr = res.status.value, res.raw.stdout or res.output, res.raw.stderr
+                reason, stderr = res.status.value, res.raw.stderr
+                stdout = diagnostic_stdout(res.raw.stdout, res.output)
             failed = {"role": role, "persona": persona, "from": slot, "reason": reason}
             if log_dir is not None:
                 stem = role if persona is None else "%s-%s" % (role, persona)
@@ -105,8 +116,7 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
                 say("%s: %s unavailable for this run" % (key, slot_name(slot)))
                 break
             if res.status == RunStatus.RATE_LIMITED and distant_reset(
-                    stderr + "\n" + diagnostic_stdout(res.raw.stdout, res.output),
-                    timeout_s, datetime.now()):
+                    stderr + "\n" + stdout, timeout_s, datetime.now()):
                 unavailable.add(cli)
                 say("%s: %s unavailable for this run (distant reset)" % (key, slot["cli"]))
                 break
@@ -116,5 +126,4 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
             if res.status in RETRY_SAME:
                 time.sleep(backoff_s)
         say("%s: giving up on %s (%s)" % (key, slot_name(slot), reason))
-    reason = failed["reason"] if failed else ("unavailable" if skipped_unavailable else None)
-    raise SlotsExhausted(key, reason)
+    raise SlotsExhausted(key, failed["reason"] if failed else None)

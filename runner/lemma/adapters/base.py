@@ -72,17 +72,22 @@ def write_failure_log(directory: Path, stem: str, stdout: str, stderr: str) -> s
     return path.name
 
 
-_RATE = re.compile(r"rate.?limit|429|quota|hit your usage limit", re.I)
-_CREDITS = re.compile(r"requires usage credits|insufficient_quota", re.I)
+_RATE = re.compile(
+    r"^(?:(?:api )?error[: ]+[ \t]*)?(?:you['’]ve hit your usage limit\b"
+    r"|(?:(?:http(?: error| status)?|unexpected status) )?429\b"
+    r"|rate[ -]?limit(?:ed|s)?\b|quota (?:exceeded|exhausted)\b|too many requests\b)",
+    re.I | re.M)
+_CREDIT_ERROR = re.compile(r"^error:[ \t]*insufficient_quota\b", re.I | re.M)
 _CREDIT_NOTICE = re.compile(
-    r"[\w.-]+(?: [\w.-]+)* requires usage credits\."
-    r"(?: Switch to another model, or manage usage credits at \S+, to continue\.)?", re.I)
+    r"[\w.-]+(?: [\w.-]+)* requires usage credits"
+    r"(?:\. Switch to another model, or manage usage credits at \S+, to continue)?\.?", re.I)
 _AUTH = re.compile(r"please run /login|please sign in|not logged in|invalid api key|401 unauthorized"
                    r"|authentication (failed|required)|unauthori[sz]ed", re.I)
 # stdout also carries project output (test runs, logs): only the CLIs' own sign-in messages
 # count there; generic words like "401 Unauthorized" count on stderr only.
-_AUTH_STDOUT = re.compile(r"^(?:please sign in|not logged in|invalid api key|please run /login)\b",
-                          re.I | re.M)
+_AUTH_STDOUT = re.compile(
+    r"^(?:(?:please sign in|not logged in|invalid api key|please run /login)\b"
+    r"|oauth token has expired · please run /login[.!]?[ \t]*\r?$)", re.I | re.M)
 
 
 def diagnostic_stdout(stdout: str, output: str) -> str:
@@ -102,7 +107,9 @@ def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
         return RunStatus.OK
     stdout = diagnostic_stdout(result.stdout, text)
     blob = "%s\n%s" % (result.stderr, stdout)
-    if _CREDITS.search(blob):
+    if _CREDIT_ERROR.search(blob) or any(
+            s.strip().lower() == "insufficient_quota" or _CREDIT_NOTICE.fullmatch(s.strip())
+            for s in (result.stdout, result.stderr, text)):
         return RunStatus.UNAVAILABLE
     if _RATE.search(blob):
         return RunStatus.RATE_LIMITED
