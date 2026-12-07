@@ -26,6 +26,7 @@ from __future__ import annotations
 #   --strict-mcp-config      no MCP servers (none given via --mcp-config)
 #   --permission-prompts none  anything that would prompt is denied
 import json
+from pathlib import Path
 
 from lemma.adapters.base import ROLE_READ_ONLY, Adapter
 
@@ -38,6 +39,8 @@ SANDBOX = {"sandbox": {
     "autoAllowBashIfSandboxed": True,
     "network": {"allowedDomains": [], "strictAllowlist": True},
 }}
+
+MODELS_PATH = Path(__file__).resolve().parents[3] / "data" / "cli_models.json"
 
 
 class ClaudeAdapter(Adapter):
@@ -59,3 +62,14 @@ class ClaudeAdapter(Adapter):
                   "--allowedTools", "Read,Grep,Glob,Edit,Write,Bash",
                   "--disallowedTools", ",".join(EDIT_DENY)]
         return a, prompt
+
+    def signed_in(self, sup):
+        r = self.probe(sup, ["claude", "auth", "status"])
+        try:
+            return json.loads(r.stdout).get("loggedIn") is True
+        except ValueError:
+            return False
+
+    def models(self, sup):
+        cfg = json.loads(MODELS_PATH.read_text(encoding="utf-8"))["claude"]
+        return [self.make_model(a, a, list(cfg["efforts"])) for a in cfg["aliases"]]

@@ -234,7 +234,7 @@ def test_codex_out_file_outside_cwd_and_cleaned(tmp_path, fake_path):
 
 def test_detect(fake_path):
     env = fake_path([{"cli": "claude"}])
-    assert get_adapter("claude").detect(EnvSup(env)) is True
+    assert get_adapter("claude").detect(EnvSup(env)).installed is True
 
 
 @pytest.mark.parametrize("cli", ["claude", "codex", "agy"])

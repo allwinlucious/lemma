@@ -1,0 +1,11 @@
+{
+ "loggedIn": true,
+ "authMethod": "claude.ai",
+ "apiProvider": "firstParty",
+ "analyticsDisabled": false,
+ "loginExpiresAt": "2026-12-29T06:51:15.035Z",
+ "consoleProfileSignInOffered": true,
+ "subscriptionType": "pro",
+ "storedClaudeAiLogin": true,
+ "planTier": "pro"
+}

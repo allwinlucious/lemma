@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from lemma.envpolicy import goldfish_env
+from lemma.families import classify, load_families
 from lemma.proc import Result, Supervisor
 
 ROLE_READ_ONLY = {"reviewer", "blind_reviewer", "lead", "plan_reviewer"}
@@ -21,6 +22,25 @@ class RunStatus(str, Enum):
     RATE_LIMITED = "rate_limited"
     TIMEOUT = "timeout"
     ERROR = "error"
+
+
+@dataclass
+class ModelInfo:
+    id: str
+    cli: str
+    family: Optional[str]
+    tier: Optional[str]
+    base: str
+    efforts: List[str]
+    display: str = ""
+    description: str = ""
+
+
+@dataclass
+class DetectInfo:
+    installed: bool
+    version: str
+    signed_in: bool
 
 
 @dataclass
@@ -89,8 +109,31 @@ class Adapter:
     def cleanup(self, cwd: Path) -> None:
         pass
 
-    def detect(self, sup: Supervisor) -> bool:
+    def probe(self, sup: Supervisor, argv: List[str]) -> Result:
+        """Run a read-only probe with the allowlisted goldfish env (30 s)."""
+        return sup.run(argv, Path.cwd(), 30, env=goldfish_env(self.cli), replace_env=True)
+
+    def signed_in(self, sup: Supervisor) -> bool:
+        return False
+
+    def detect(self, sup: Supervisor) -> DetectInfo:
         try:
-            return sup.run([self.cli, "--version"], Path.cwd(), 30).exit_code == 0
+            r = self.probe(sup, [self.cli, "--version"])
         except OSError:
-            return False
+            return DetectInfo(False, "", False)
+        if r.exit_code != 0:
+            return DetectInfo(False, "", False)
+        try:
+            ok = self.signed_in(sup)
+        except Exception:
+            ok = False
+        return DetectInfo(True, r.stdout.strip(), ok)
+
+    def models(self, sup: Supervisor) -> List[ModelInfo]:
+        return []
+
+    def make_model(self, mid: str, base: str, efforts: List[str], display: str = "",
+                   description: str = "") -> ModelInfo:
+        fam = classify(base, load_families())
+        return ModelInfo(mid, self.cli, fam[0] if fam else None, fam[1] if fam else None,
+                         base, efforts, display, description)

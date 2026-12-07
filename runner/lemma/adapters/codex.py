@@ -6,6 +6,8 @@ from __future__ import annotations
 # network_access, found in the 0.172.0 binary's config schema; -c takes dotted TOML paths).
 # Every role: --ignore-user-config ("Do not load $CODEX_HOME/config.toml; auth still uses
 # CODEX_HOME", codex exec --help), so user MCP servers/hooks/profiles do not load.
+import json
+
 from lemma.adapters.base import ROLE_READ_ONLY, Adapter
 
 
@@ -33,3 +35,17 @@ class CodexAdapter(Adapter):
         except OSError:
             text = ""
         return text if text.strip() else raw.stdout
+
+    def signed_in(self, sup):
+        return self.probe(sup, ["codex", "login", "status"]).exit_code == 0
+
+    def models(self, sup):
+        r = self.probe(sup, ["codex", "debug", "models"])
+        if r.exit_code != 0:
+            return []
+        data = json.loads(r.stdout)
+        rows = data if isinstance(data, list) else data.get("models", [])
+        return [self.make_model(
+            row["slug"], row["slug"],
+            [lv["effort"] for lv in row.get("supported_reasoning_levels", [])],
+            row.get("display_name", ""), row.get("description", "")) for row in rows]

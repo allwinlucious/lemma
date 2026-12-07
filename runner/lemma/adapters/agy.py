@@ -12,6 +12,9 @@ from lemma.adapters.base import ROLE_READ_ONLY, Adapter
 BIG_PROMPT = 100 * 1024
 PROMPT_FILE = ".lemma-prompt.md"
 _SUFFIX = re.compile(r"-(low|medium|high|xhigh)$")
+_MODEL_SUFFIX = re.compile(r"-(low|medium|high|xhigh|max)$")
+
+_ORDER = ["low", "medium", "high", "xhigh", "max"]
 
 
 class AgyAdapter(Adapter):
@@ -44,3 +47,34 @@ class AgyAdapter(Adapter):
             (cwd / PROMPT_FILE).unlink()
         except OSError:
             pass
+
+    def _list(self, sup):
+        r = self.probe(sup, ["agy", "models"])
+        return r, r.exit_code == 0 and "sign in" not in (r.stdout + r.stderr).lower()
+
+    def signed_in(self, sup):
+        return self._list(sup)[1]
+
+    def models(self, sup):
+        r, ok = self._list(sup)
+        if not ok:
+            return []
+        groups = {}
+        for line in r.stdout.splitlines():
+            mid, _, disp = line.partition("\t")
+            mid = mid.strip()
+            if not mid:
+                continue
+            m = _MODEL_SUFFIX.search(mid)
+            base = mid[:m.start()] if m else mid
+            g = groups.setdefault(base, {"efforts": [], "display": disp.strip()})
+            if m:
+                g["efforts"].append(m.group(1))
+            if not g["display"]:
+                g["display"] = disp.strip()
+        out = []
+        for base, g in groups.items():
+            disp = re.sub(r"\s*\([^)]*\)$", "", g["display"]) if g["efforts"] else g["display"]
+            efforts = sorted(g["efforts"], key=_ORDER.index)
+            out.append(self.make_model(base, base, efforts, disp))
+        return out
