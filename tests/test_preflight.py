@@ -83,3 +83,26 @@ def test_not_git_repo(make_manifest, tmp_path):
 def test_degraded_is_warning_only(make_manifest, repo):
     p = preflight(_m(make_manifest, repo, degraded=True), None, _disc())
     assert p == ["warning: degraded (single family)"]
+
+
+def _ck(make_manifest, repo, cmd):
+    return preflight(_m(make_manifest, repo, checks=[{"name": "u", "cmd": cmd}]), None, _disc())
+
+
+def test_check_env_prefix_ok(make_manifest, repo):
+    assert _ck(make_manifest, repo, "FOO=1 sh -c true") == []
+
+
+def test_check_cd_and_ok(make_manifest, repo):
+    assert _ck(make_manifest, repo, "cd sub && sh -c true") == []
+
+
+def test_check_cd_and_missing_flagged(make_manifest, repo):
+    p = _ck(make_manifest, repo, "cd sub && nosuchtool")
+    assert len(p) == 1 and "nosuchtool" in p[0]
+
+
+def test_check_relative_script(make_manifest, repo):
+    (repo / "ci").mkdir()
+    (repo / "ci" / "test.sh").write_text("#!/bin/sh\n")
+    assert _ck(make_manifest, repo, "./ci/test.sh") == []

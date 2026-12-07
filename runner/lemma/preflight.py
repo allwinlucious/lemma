@@ -1,6 +1,7 @@
 """Checks shown at the approval gate before a run starts. Empty list = ready."""
 from __future__ import annotations
 
+import re
 import shlex
 import shutil
 import subprocess
@@ -36,15 +37,38 @@ def _offered(model: str, infos) -> bool:
                for m in infos)
 
 
-def _check_cmd_ok(cmd: str, repo: Path, path: Optional[str]) -> bool:
+_BUILTINS = {"cd", "export", "source", ".", "test", "[", "exit", "true", "false",
+             "set", "unset", "eval", "exec"}
+_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_OPS = {"&&", "||", ";", "|", "&", ";;", "|&"}
+
+
+def _missing_word(cmd: str, repo: Path, path: Optional[str]) -> Optional[str]:
+    """First command word (per shell segment) not found on PATH or in the repo."""
     try:
-        words = shlex.split(cmd)
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        toks = list(lex)
     except ValueError:
-        return False
-    if not words:
-        return False
-    first = words[0]
-    return bool(shutil.which(first, path=path)) or (repo / first).is_file()
+        return cmd
+    segs, cur = [], []
+    for t in toks:
+        if t in _OPS:
+            segs.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    segs.append(cur)
+    for seg in segs:
+        words = list(seg)
+        while words and _ASSIGN.match(words[0]):
+            words.pop(0)
+        if not words or words[0] in _BUILTINS:
+            continue
+        first = words[0]
+        if not (shutil.which(first, path=path) or (repo / first).is_file()):
+            return first
+    return None
 
 
 def preflight(manifest: dict, sup, discovered: Optional[dict] = None) -> List[str]:
@@ -63,12 +87,13 @@ def preflight(manifest: dict, sup, discovered: Optional[dict] = None) -> List[st
             problems.append("%s: %s cannot enforce the %s role" % (label, s["cli"], role))
 
     repo = Path(manifest["repo"])
+    clis = sorted({s["cli"] for _, _, s in slots}) or ["claude"]
+    path = goldfish_env(clis[0]).get("PATH")
     for c in manifest.get("checks", []):
-        clis = sorted({s["cli"] for _, _, s in slots}) or ["claude"]
-        path = goldfish_env(clis[0]).get("PATH")
-        if not _check_cmd_ok(c["cmd"], repo, path):
+        bad = _missing_word(c["cmd"], repo, path)
+        if bad is not None:
             problems.append("check %s: command %r not found on PATH or in the repo"
-                            % (c["name"], c["cmd"]))
+                            % (c["name"], bad))
 
     inside = subprocess.run(["git", "-C", str(repo), "rev-parse", "--is-inside-work-tree"],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode == 0
