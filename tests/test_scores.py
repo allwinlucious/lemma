@@ -11,10 +11,15 @@ FIX = Path(__file__).parent / "fixtures" / "livebench"
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
 
 
-def fixture_fetch(calls=None):
+def fixture_fetch(calls=None, override=None):
     def fetch(url):
         if calls is not None:
             calls.append(url)
+        for suffix, body in (override or {}).items():
+            if url.endswith(suffix):
+                if isinstance(body, Exception):
+                    raise body
+                return body
         if url == "https://livebench.ai/":
             return (FIX / "index.html").read_text()
         if "/static/js/main." in url:
@@ -150,3 +155,78 @@ def test_role_weights_file_values():
     assert w["plan_reviewer"] == {"reasoning": 0.7, "coding": 0.3}
     assert w["lead"] == {"reasoning": 1.0}
     assert w["_tier_scores"] == {"strong": 70, "mid": 55, "fast": 40}
+
+
+GOOD = {"good-model-1.0": {"long_agentic": 1.0, "reasoning": 1.0, "coding": 1.0}}
+DECOY_JS = ('Zq=["20991231"],Yt=["20261014","20261025","20261106","20261120"];'
+            'const a=`./data/${e}`;')
+
+
+def test_garbled_newer_table_keeps_good_cache(tmp_path):
+    cache = write_cache(tmp_path / "livebench.json", NOW - timedelta(days=8), models=GOOD)
+    for table in ("model\nfoo\nbar\n", "model,long_agentic,reasoning,coding\nx,,,\n",
+                  "model,coding\nx,1\n"):
+        f = fixture_fetch(override={"20261106/table.csv": table})
+        s = scores.load_scores(now=NOW, cache=cache, fetch=f)
+        assert s["origin"] == "cache" and "good-model-1.0" in s["models"]
+        assert json.loads(cache.read_text())["models"] == GOOD
+
+
+def test_older_release_keeps_cache(tmp_path):
+    cache = write_cache(tmp_path / "livebench.json", NOW - timedelta(days=8), models=GOOD,
+                        release="20261201")
+    s = scores.load_scores(now=NOW, cache=cache, fetch=fixture_fetch())
+    assert s["origin"] == "cache" and s["release"] == "20261201"
+    assert json.loads(cache.read_text())["release"] == "20261201"
+
+
+def test_decoy_release_falls_back_to_next_candidate(tmp_path):
+    def nf(url):
+        return OSError("404 " + url)
+    calls = []
+    f = fixture_fetch(calls, override={".js": DECOY_JS,
+                                       "20261120/table.csv": nf("t"),
+                                       "20261120/categories.json": nf("c")})
+    assert scores.release_candidates(f, today=NOW.date())[:2] == ["20261120", "20261106"]
+    s = scores.load_scores(now=NOW, cache=tmp_path / "c.json", fetch=f)
+    assert s["origin"] == "fresh" and s["release"] == "20261106"
+    assert not any("20991231" in u for u in calls)
+
+
+def test_release_candidates_cap_attempts(tmp_path):
+    js = 'Yt=["20261101","20261102","20261103","20261104"];const a=`./data/${e}`;'
+    calls = []
+    f = fixture_fetch(calls, override={".js": js})  # every table fetch -> AssertionError
+    s = scores.load_scores(now=NOW, cache=tmp_path / "c.json", fetch=f)
+    assert s["origin"] == "shipped"
+    assert len([u for u in calls if u.endswith("table.csv")]) == 3
+
+
+def test_empty_or_future_cache_is_not_trusted(tmp_path):
+    cache = write_cache(tmp_path / "livebench.json", NOW)
+    data = json.loads(cache.read_text())
+    data["models"] = {}
+    cache.write_text(json.dumps(data))
+    s = scores.load_scores(now=NOW, cache=cache, fetch=failing)
+    assert s["origin"] == "shipped"
+    cache = write_cache(tmp_path / "f.json", NOW + timedelta(days=3))
+    s = scores.load_scores(now=NOW, cache=cache, fetch=fixture_fetch())
+    assert s["origin"] == "fresh"
+
+
+def test_resolve_guards_none_base():
+    m = ModelInfo("claude-opus-5-5", "claude", None, None, None, [])
+    assert scores.resolve({"models": {"claude-opus-5.5": {}}}, m) == "claude-opus-5.5"
+
+
+def test_missing_model_negative_cache(tmp_path):
+    cache = tmp_path / "livebench.json"
+    s = scores.load_scores(need={"ghost-model-9"}, now=NOW, cache=cache, fetch=fixture_fetch())
+    assert s["origin"] == "fresh"
+    assert "ghost-model-9" in json.loads(cache.read_text())["missing"]
+    s = scores.load_scores(need={"ghost-model-9"}, now=NOW + timedelta(hours=1), cache=cache,
+                           fetch=boom)
+    assert s["origin"] == "cache"
+    s = scores.load_scores(need={"ghost-model-9"}, now=NOW + timedelta(hours=25), cache=cache,
+                           fetch=fixture_fetch())
+    assert s["origin"] == "fresh"
