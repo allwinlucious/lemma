@@ -267,7 +267,8 @@ class TaskPipeline:
                 blind_dir = Path(tempfile.mkdtemp(prefix="%s-blind-" % NAME))
                 shutil.copyfile(str(diff_path), str(blind_dir / "diff.patch"))
                 cwd, role = blind_dir, "blind_reviewer"
-                prompt = render("reviewer_blind", diff_path="diff.patch")
+                prompt = render("reviewer_blind", diff_path="diff.patch",
+                                persona=persona_text(BLIND))
             else:
                 cwd, role = wt, "reviewer"
                 prompt = render("reviewer", persona=persona_text(persona), submission=submission,
