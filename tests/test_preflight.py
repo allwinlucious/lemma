@@ -93,9 +93,11 @@ def test_not_git_repo(make_manifest, tmp_path):
     assert any("not a git repo" in x for x in p)
 
 
-def test_degraded_is_warning_only(make_manifest, repo):
+def test_degraded_flagged_when_two_families_can_write(make_manifest, repo):
+    # R5 changed this: claude and gpt can both write, so a degraded run is a problem
+    # (the warning-only cases are test_degraded_allowed_* and test_degraded_ok_*)
     p = preflight(_m(make_manifest, repo, degraded=True), None, _disc())
-    assert p == ["warning: degraded (one family does all writing: tests and code)"]
+    assert len(p) == 1 and "can write independently" in p[0] and "claude, gpt" in p[0]
 
 
 def _ck(make_manifest, repo, cmd):
