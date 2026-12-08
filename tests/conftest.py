@@ -77,7 +77,7 @@ def fake_path(tmp_path):
             idx.unlink()
         log = tmp_path / "fake.log"
         # control vars are baked into the shim: goldfish envs are allowlisted and drop them
-        for name in ("claude", "codex", "agy"):
+        for name in ("claude", "codex", "agy", "cursor-agent"):
             shim = bindir / name
             shim.write_text('#!/bin/sh\nLEMMA_FAKE_SCENARIO="%s" LEMMA_FAKE_LOG="%s" '
                             'exec python3 "%s" "$0" "$@"\n' % (scen, log, fake))

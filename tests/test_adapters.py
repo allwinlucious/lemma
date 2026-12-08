@@ -493,3 +493,74 @@ def test_credit_failure_on_stderr_marks_model_unavailable(message):
 ])
 def test_failure_diagnostics_use_stdout_and_output_file(stdout, output, status):
     assert classify_status(R(1, stdout), output) == status
+
+
+CURSOR_SLOT = {"cli": "cursor", "model": "grok-4.7", "effort": "high", "family": "grok",
+               "efforts": ["low", "medium", "high", "xhigh"]}
+CURSOR_FORBIDDEN = ("--force", "-f", "--yolo", "--approve-mcps", "--sandbox=disabled")
+
+
+def _cursor_argv(role, slot=CURSOR_SLOT, read_dirs=(), prompt="the prompt"):
+    return get_adapter("cursor").argv(role, slot, Path("/w"), prompt, Path("/o/out.txt"), 60,
+                                      read_dirs=read_dirs)
+
+
+def _values(a, flag):
+    return [a[i + 1] for i, x in enumerate(a) if x == flag]
+
+
+def test_cursor_reviewer_argv_read_only():
+    """R1: read-only roles run in ask mode, prompt last, never with a bypass flag."""
+    for role in sorted(ROLE_READ_ONLY):
+        a, stdin = _cursor_argv(role)
+        assert a[0] == "cursor-agent" and "-p" in a and "--trust" in a
+        assert _values(a, "--output-format") == ["text"]
+        assert _values(a, "--model") == ["grok-4.7-high"]
+        assert _values(a, "--mode") == ["ask"]
+        assert _values(a, "--workspace") == ["/w"]
+        assert a[-1] == "the prompt" and a.count("the prompt") == 1 and stdin is None
+        assert not set(CURSOR_FORBIDDEN) & set(a)
+        assert "disabled" not in _values(a, "--sandbox")
+        assert "--add-dir" not in a
+
+
+def test_cursor_argv_bare_model_has_no_effort_suffix():
+    """R1: a bare id (efforts []) is passed as offered, marked by bare_model as for agy."""
+    slot = dict(CURSOR_SLOT, model="gpt-5.2", bare_model="gpt-5.2", family="gpt", efforts=[])
+    a, _ = _cursor_argv("reviewer", slot)
+    assert _values(a, "--model") == ["gpt-5.2"]
+
+
+def test_cursor_reviewer_adds_each_read_dir():
+    """R1: one --add-dir per read_dirs entry, before the prompt."""
+    a, _ = _cursor_argv("reviewer", read_dirs=[Path("/d/one"), Path("/d/two")])
+    assert _values(a, "--add-dir") == ["/d/one", "/d/two"]
+    assert a[-1] == "the prompt"
+
+
+def test_cursor_blind_reviewer_no_add_dir():
+    """R1: a blind reviewer ignores read_dirs."""
+    a, _ = _cursor_argv("blind_reviewer", read_dirs=[Path("/d/one")])
+    assert "--add-dir" not in a and "/d/one" not in a
+    assert _values(a, "--mode") == ["ask"] and _values(a, "--workspace") == ["/w"]
+
+
+def test_cursor_capabilities_no_edits():
+    """R1: read-only only in v1, so no edit role can be enforced."""
+    ad = get_adapter("cursor")
+    assert ad.cli == "cursor"
+    caps = ad.capabilities()
+    assert set(caps) == CAPS and all(isinstance(v, bool) for v in caps.values())
+    assert caps["read_only"] is True and caps["worktree_edits"] is False
+    for role in ALL_ROLES:
+        assert ad.can_enforce(role) is (role in ROLE_READ_ONLY), role
+
+
+def test_cursor_run_invokes_cursor_agent(tmp_path, fake_path):
+    """R1: the cli is `cursor`, the binary run is `cursor-agent`."""
+    env = fake_path([{"cli": "cursor-agent", "stdout": "hi"}])
+    res = get_adapter("cursor").run(EnvSup(env), "reviewer", CURSOR_SLOT, _cwd(tmp_path),
+                                    "prompt", 30)
+    assert res.status == RunStatus.OK and res.output == "hi"
+    log = json.loads(Path(env["LEMMA_FAKE_LOG"]).read_text().splitlines()[0])
+    assert log["argv"][0] == "cursor-agent" and log["argv"][-1] == "prompt"

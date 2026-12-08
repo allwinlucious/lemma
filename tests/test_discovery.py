@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from lemma.adapters import get_adapter
 from lemma.discovery import DetectInfo, ModelInfo, discover
 from test_adapters import EnvSup
@@ -88,3 +90,57 @@ def test_agy_discover_runs_models_once(fake_path):
     assert out["agy"][1]
     log = Path(env["LEMMA_FAKE_LOG"]).read_text().splitlines()
     assert sum(1 for l in log if '"models"' in l) == 1
+
+
+LOGGED_IN = "\u2713 Logged in as someone@example.invalid\n"
+
+
+def test_cursor_models_grouped_by_effort(fake_path):
+    """R1: skip auto and -fast ids; group effort suffixes under a base; bare ids get []."""
+    env = fake_path([_step("cursor-agent", _fx("cursor_models.txt"))])
+    models = get_adapter("cursor").models(EnvSup(env))
+    ms = {m.base: m for m in models}
+    assert len(ms) == len(models)
+    assert set(ms) == {"composer-2.5", "grok-4.7", "gpt-5.2", "gpt-5.3-codex",
+                       "claude-sonnet-5-thinking"}
+    assert all(m.cli == "cursor" and m.id == m.base for m in models)
+    assert ms["grok-4.7"].efforts == ["low", "medium", "high", "xhigh"]
+    assert ms["gpt-5.2"].efforts == [] and ms["composer-2.5"].efforts == []
+    assert ms["gpt-5.3-codex"].efforts == ["high", "xhigh"]
+    assert ms["claude-sonnet-5-thinking"].efforts == ["high"]
+    assert ms["gpt-5.2"].display == "GPT-5.2"
+    assert (ms["grok-4.7"].family, ms["grok-4.7"].tier) == ("grok", "strong")
+    log = json.loads(Path(env["LEMMA_FAKE_LOG"]).read_text().splitlines()[0])
+    assert log["argv"] == ["cursor-agent", "--list-models"]
+
+
+@pytest.mark.parametrize(("status", "signed_in"), [
+    (LOGGED_IN, True),
+    ("\x1b[2K\x1b[1G\x1b[32m\u2713\x1b[0m Logged in as someone@example.invalid\n", True),
+    ("Checking authentication status...\n" + LOGGED_IN, True),
+    ("Not logged in\n", False),
+    ("Run login. You will see \u2713 Logged in once done.\n", False),
+    ("", False),
+])
+def test_cursor_signed_in_parses_status(fake_path, status, signed_in):
+    """R1: signed in only when a `cursor-agent status` line starts with the check mark."""
+    env = fake_path([_ver("cursor-agent"), _step("cursor-agent", status)])
+    info = get_adapter("cursor").detect(EnvSup(env))
+    assert info == DetectInfo(True, "cursor-agent 1.2.3", signed_in)
+    log = [json.loads(l)["argv"] for l in Path(env["LEMMA_FAKE_LOG"]).read_text().splitlines()]
+    assert log == [["cursor-agent", "--version"], ["cursor-agent", "status"]]
+
+
+def test_cursor_missing_binary_not_installed(fake_path):
+    """R1: a failing `cursor-agent --version` means not installed."""
+    env = fake_path([_step("cursor-agent", "", 1)])
+    assert get_adapter("cursor").detect(EnvSup(env)).installed is False
+
+
+def test_discover_includes_cursor_by_default(fake_path):
+    """R1: cursor is registered with discovery."""
+    env = fake_path([_ver("cursor-agent"), _step("cursor-agent", LOGGED_IN),
+                     _step("cursor-agent", _fx("cursor_models.txt"))])
+    out = discover(EnvSup(env))
+    assert list(out) == ["cursor"]
+    assert out["cursor"][0].signed_in and out["cursor"][1]
