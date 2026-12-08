@@ -9,6 +9,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -18,7 +19,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from . import NAME, gitops
 from .adapters import get_adapter
 from .adapters.base import DetectInfo, ModelInfo
-from .manifest import ManifestError, load_manifest, validate
+from .manifest import ManifestError, ignore_run_repairs, load_manifest, validate
 from .proc import Supervisor
 from .report import write_report
 from .resume import clean, reconcile
@@ -162,11 +163,15 @@ def _approved_manifest(path: Path):
     """Hash, parse and snapshot one read of the approved run.json."""
     try:
         raw = path.read_bytes()
-        approved = (path.parent / "approved.sha256").read_text(encoding="ascii").strip()
-    except (OSError, UnicodeError) as e:
+        with (path.parent / "approved.sha256").open("rb") as f:
+            approval = f.read(1025)
+    except OSError as e:
         raise _BadInput("cannot verify manifest approval: %s" % e)
+    token = approval.strip()
+    if len(approval) > 1024 or not re.fullmatch(rb"[0-9a-fA-F]{64}", token):
+        raise _BadInput("malformed approved.sha256: expected one 64-digit hex digest")
     digest = hashlib.sha256(raw).hexdigest()
-    if digest != approved:
+    if digest != token.decode("ascii").lower():
         raise _BadInput("manifest changed: %s does not match approved.sha256" % path)
     m = load_manifest(path, raw=raw)
     run_dir = Path(m["repo"]) / ("." + NAME) / "runs" / m["run_id"]
@@ -374,7 +379,7 @@ def _lineup(args, parent_pid: int) -> int:
     run.setdefault("ponytail", config["ponytail"])
     run.setdefault("merge", config["merge"])
     run["limits"] = dict(config["limits"], **(draft.get("limits") or {}))
-    run["limits"].pop("run_repairs", None)
+    ignore_run_repairs(run["limits"], args.draft)
     run["tasks"] = [dict(t, panel=res["panels"][t["id"]]) for t in draft["tasks"]]
     problems = validate(run)
     if problems:

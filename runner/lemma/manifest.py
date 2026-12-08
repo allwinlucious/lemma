@@ -36,6 +36,12 @@ def limits(data):
     return values
 
 
+def ignore_run_repairs(values, source):
+    if "run_repairs" in values:
+        del values["run_repairs"]
+        logging.getLogger(__name__).warning("%s: limits.run_repairs is ignored", source)
+
+
 def _check_limits(data, problems):
     if "limits" not in data:
         return
@@ -279,9 +285,7 @@ def load_manifest(path, *, raw=None):
     problems = validate(data)
     if problems:
         raise ManifestError("invalid manifest:\n- " + "\n- ".join(problems))
-    if "run_repairs" in data.get("limits", {}):
-        del data["limits"]["run_repairs"]
-        logging.getLogger(__name__).warning("%s: limits.run_repairs is ignored", path)
+    ignore_run_repairs(data.get("limits", {}), path)
     return data
 
 

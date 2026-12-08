@@ -73,6 +73,7 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
     say = log or (lambda m: None)
     tried = False
     failed = None
+    skipped_reason = None
     unavailable = set() if unavailable is None else unavailable
     families = load_families()
     for slot in slots:
@@ -100,11 +101,13 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
             family = classify(slot["model"], families)
             if not adapter.can_enforce(role):
                 say("%s: skipped %s (cannot enforce %s)" % (key, slot_name(slot), role))
+                skipped_reason = "cannot_enforce"
                 reason = None
                 break
             if family and family[0] != slot["family"]:
                 say("%s: skipped %s (model family is %s, slot says %s)"
                     % (key, slot_name(slot), family[0], slot["family"]))
+                skipped_reason = "family_mismatch"
                 reason = None
                 break
             if attempt == 0 and failed is not None and record is not None:
@@ -154,4 +157,4 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
                 time.sleep(backoff_s)
         if reason is not None:
             say("%s: giving up on %s (%s)" % (key, slot_name(slot), reason))
-    raise SlotsExhausted(key, failed["reason"] if failed else None)
+    raise SlotsExhausted(key, failed["reason"] if failed else skipped_reason)

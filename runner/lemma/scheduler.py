@@ -5,8 +5,9 @@ passed gate and a done final merge are not repeated, existing worktrees are reus
 """
 from __future__ import annotations
 
+import re
 from fnmatch import fnmatchcase
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import NAME, gitops
 from .manifest import task_order
@@ -14,11 +15,31 @@ from .pipeline import (EXCLUDE, FINAL, SUBMISSION, SlotsExhausted, TaskPipeline,
                        paths)
 from .prompts import render
 
+_OBJECT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", re.I)
+
 
 def _test_path(path: str) -> bool:
-    name = Path(path).name
-    return path.startswith(("tests/", "test/")) or any(
-        fnmatchcase(name, pattern) for pattern in ("test_*.py", "*_test.*", "*.test.*", "*.spec.*"))
+    rel = PurePosixPath(path.casefold())
+    if rel.is_absolute() or ".." in rel.parts:
+        return False
+    return (len(rel.parts) > 1 and rel.parts[0] in ("test", "tests")) or any(
+        fnmatchcase(rel.name, pat) for pat in ("test_*.py", "*_test.*", "*.test.*", "*.spec.*"))
+
+
+def _name_status(status: str) -> list:
+    fields = status.split("\0")
+    if fields.pop():
+        raise gitops.GitError("unterminated git diff --name-status output")
+    fields_iter = iter(fields)
+    records = []
+    for kind in fields_iter:
+        record = [kind, next(fields_iter, "")]
+        if kind.startswith(("R", "C")):
+            record.append(next(fields_iter, ""))
+        if not all(record):
+            raise gitops.GitError("incomplete git diff --name-status record")
+        records.append(record)
+    return records
 
 
 class Scheduler:
@@ -104,31 +125,32 @@ class Scheduler:
         prompt = render("integration_test_writer",
                         integration_test_spec=self.m.get("integration_test_spec", ""),
                         requirements=reqs, tasks=tasks)
-        # A retry must not treat a previous writer's rejected files as reviewed code.
-        before = self.store.load()["final"].get("base_sha") or gitops.head(self.run_wt, "HEAD")
-        self._set_final(state="running", base_sha=before)
         try:
+            # A retry must not treat a previous writer's rejected files as reviewed code.
+            final = self.store.load()["final"]
+            before = final["base_sha"] if "base_sha" in final else gitops.head(self.run_wt, "HEAD")
+            if not isinstance(before, str) or not _OBJECT_ID.fullmatch(before):
+                raise gitops.GitError("invalid final gate base_sha: %r" % before)
+            self._set_final(state="running", base_sha=before)
             self.pipe.call_slot(FINAL, "test_writer", None, self.m["lineup"][FINAL]["test_writer"],
                                 self.run_wt, prompt, self.m["lead"]["family"])
-        except SlotsExhausted as e:
+            if (self.run_wt / SUBMISSION).exists():
+                (self.run_wt / SUBMISSION).unlink()
+            gitops.commit_all(self.run_wt, "%s(final): integration tests" % NAME, EXCLUDE)
+            changes = _name_status(gitops.git(self.run_wt, "diff", "--no-renames", "--name-status",
+                                              "-z", "%s..HEAD" % before))
+        except (gitops.GitError, SlotsExhausted) as e:
             report.write_text(str(e) + "\n", encoding="utf-8")
             self._set_final(state="failed")
             return False
-        if (self.run_wt / SUBMISSION).exists():
-            (self.run_wt / SUBMISSION).unlink()
-        gitops.commit_all(self.run_wt, "%s(final): integration tests" % NAME, EXCLUDE)
-        status = gitops.git(self.run_wt, "diff", "--no-renames", "--name-status", "-z",
-                            "%s..HEAD" % before)
-        if not status and self.m.get("integration_test_spec"):
+        if not changes and self.m.get("integration_test_spec"):
             report.write_text("no integration tests written\n", encoding="utf-8")
             self._set_final(state="failed")
             self.store.log(FINAL, "final gate failed: no integration tests written")
             return False
-        fields = status.split("\0")
-        changes = list(zip(fields[::2], fields[1::2]))
-        listing = "\n".join("%s\t%s" % entry for entry in changes)
+        listing = "\n".join("\t".join(record) for record in changes)
         changed = "files changed by the integration test-writer:\n%s\n\n" % (listing or "(none)")
-        if any(kind != "A" or not _test_path(path) for kind, path in changes):
+        if any(record[0] != "A" or not _test_path(record[1]) for record in changes):
             report.write_text(changed + "only additions to test paths are allowed\n", encoding="utf-8")
             self._set_final(state="failed")
             self.store.log(FINAL, "final gate failed: test-writer changed files outside its scope")

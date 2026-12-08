@@ -4,6 +4,8 @@ import re
 from typing import Dict, Optional
 
 _VERDICT = re.compile(r"(?P<em>\*{1,3}|_{1,3}|)VERDICT: (?P<decision>APPROVE|CHANGES)(?P=em)")
+_QUOTES = ">`'\"“”‘’"
+_WRAPPERS = _QUOTES + "*_ \t"
 
 
 def parse_verdict(text: str) -> Optional[str]:
@@ -13,9 +15,10 @@ def parse_verdict(text: str) -> Optional[str]:
         return None
     decision = final["decision"]
     for line in lines[:-1]:
-        line = line.strip()
-        earlier = _VERDICT.fullmatch(line.lstrip(">").strip())
-        if earlier and (line.startswith(">") or earlier["decision"] != decision):
+        # A noncanonical earlier verdict can invalidate, but never grant, approval.
+        bare = line.strip().strip(_WRAPPERS).removesuffix(".").rstrip(_WRAPPERS)
+        earlier = _VERDICT.fullmatch(bare.upper())
+        if earlier and (earlier["decision"] != decision or any(q in line for q in _QUOTES)):
             return None
     return decision
 
