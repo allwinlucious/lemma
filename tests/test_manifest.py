@@ -25,6 +25,57 @@ def test_cycle_is_rejected(make_manifest):
     assert has(validate(m), "cycle")
 
 
+def test_cycle_reported_once_with_same_message(make_manifest):
+    """R3: Validation reuses iterative task ordering, reporting cycles once and preserving messages/order."""
+    base_slot = make_manifest()["lineup"]["T1"]
+    final_slot = make_manifest()["lineup"]["_final"]
+
+    two_cycles = [task("T1", ["T2"]), task("T2", ["T1"]),
+                  task("T3", ["T4"]), task("T4", ["T3"])]
+    m_cycles = make_manifest(
+        tasks=two_cycles,
+        lineup=dict({t["id"]: base_slot for t in two_cycles}, _final=final_slot),
+    )
+    problems = validate(m_cycles)
+    assert problems == ["tasks have a dependency cycle"]
+    with pytest.raises(ManifestError) as exc:
+        task_order(m_cycles)
+    assert str(exc.value) == "tasks have a dependency cycle"
+
+    unknown_only = [task("T1", ["T99"]), task("T2")]
+    m_unknown = make_manifest(
+        tasks=unknown_only,
+        lineup=dict({t["id"]: base_slot for t in unknown_only}, _final=final_slot),
+    )
+    assert validate(m_unknown) == ["task T1 depends on unknown task T99"]
+
+    unknown_and_cycle = [task("T1", ["T99"]), task("T2", ["T3"]), task("T3", ["T2"])]
+    m_both = make_manifest(
+        tasks=unknown_and_cycle,
+        lineup=dict({t["id"]: base_slot for t in unknown_and_cycle}, _final=final_slot),
+    )
+    assert validate(m_both) == [
+        "task T1 depends on unknown task T99",
+        "tasks have a dependency cycle",
+    ]
+
+    ordered = [task("T3"), task("T1", ["T3"]), task("T2"), task("T4", ["T2"])]
+    m_order = make_manifest(
+        tasks=ordered,
+        lineup=dict({t["id"]: base_slot for t in ordered}, _final=final_slot),
+    )
+    assert task_order(m_order) == ["T3", "T1", "T2", "T4"]
+
+    # Iterative ordering handles deep cycles past sys.getrecursionlimit() without RecursionError.
+    n = 1200
+    deep_tasks = [task("T%d" % i, ["T%d" % ((i + 1) % n)]) for i in range(n)]
+    m_deep = make_manifest(
+        tasks=deep_tasks,
+        lineup=dict({t["id"]: base_slot for t in deep_tasks}, _final=final_slot),
+    )
+    assert validate(m_deep) == ["tasks have a dependency cycle"]
+
+
 def test_unknown_requirement_is_rejected(make_manifest):
     m = make_manifest()
     m["tasks"][0]["requirements"] = ["R1", "R9"]
