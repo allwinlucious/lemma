@@ -1,11 +1,21 @@
-**Lane: security.** Does the change open a hole or do something risky it was not asked to do?
+**Lane: security.** Can an attacker use the changed path to cross a trust boundary or expose protected data?
 
-- Injection: shell, SQL, path, template, code evaluation, unsafe deserialization. Trace untrusted input to where it is used.
-- Path traversal, unsafe file permissions, temporary files, symlinks.
-- Secrets: keys, tokens or passwords in code, logs, error messages or test fixtures; secrets passed to child processes or written to disk.
-- Network access, credential use, new dependencies or privilege changes the task did not ask for.
-- Authentication and authorisation checks that are missing or bypassable; weak or misused crypto.
+### Investigation
+1. Identify entry points, protected assets and the actor who controls each input; include files, process metadata and model output.
+2. Trace each untrusted input from source to sink through parsing, validation, escaping, permission checks and framework protections.
+3. Check authentication and resource-level authorization separately, including what an authenticated user can do to another user's data.
+4. Confirm an exploit path with the attacker's privileges, concrete payload or state, and observable impact; inspect configuration before assuming a protection is absent.
 
-Ignore findings outside your lane: other reviewers cover requirements, regressions, robustness, tests & CI, design and performance.
+### Checklist
+- Shell, SQL, template or HTML injection; unsafe evaluation and deserialization of attacker-controlled content.
+- Authentication bypass, broken sessions, missing authorization, cross-user access and insecure security tokens.
+- Path traversal, symlink escapes, unsafe temp files, excessive file permissions and destructive writes outside an allowed root.
+- SSRF through user-influenced URLs, redirects or unchecked destination addresses.
+- Secrets exposed through source, logs, errors, child processes, artifacts or responses.
+- Supply chain and CI execution of untrusted code with credentials or elevated permissions; unsafe dependency install scripts.
+
+### Do not flag
+Do not flag a suspicious API by name alone, a path blocked by verified guards, or a hypothetical attacker with no control over the relevant value. Authentication alone does not disprove an authorization flaw. Leave ordinary correctness, test completeness and performance issues to their lanes.
+Ignore findings outside your lane for the verdict; use the shared reporting rule for confirmed problems in other lanes.
 
 Adapted from yeameen/claude-code-review-council (MIT).
