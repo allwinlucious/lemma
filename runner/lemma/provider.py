@@ -76,6 +76,36 @@ def _github_bucket(row):
     return "pass" if row["conclusion"] in {"success", "neutral", "skipped"} else "fail"
 
 
+def _github_protection_body(protection, required):
+    body = {"required_status_checks": required}
+    for key in ("enforce_admins", "required_linear_history", "allow_force_pushes",
+                "allow_deletions", "block_creations", "required_conversation_resolution",
+                "lock_branch", "allow_fork_syncing"):
+        if key in protection:
+            body[key] = protection[key]["enabled"]
+    body.setdefault("enforce_admins", None)
+    body.setdefault("allow_force_pushes", False)
+    body.setdefault("allow_deletions", False)
+
+    def actors(row):
+        return {key: [entry[field] for entry in row.get(key) or []]
+                for key, field in (("users", "login"), ("teams", "slug"), ("apps", "slug"))}
+
+    restrictions = protection.get("restrictions")
+    body["restrictions"] = actors(restrictions) if restrictions is not None else None
+    reviews = protection.get("required_pull_request_reviews")
+    body["required_pull_request_reviews"] = None
+    if reviews is not None:
+        settings = {key: reviews[key] for key in (
+            "dismiss_stale_reviews", "require_code_owner_reviews",
+            "required_approving_review_count", "require_last_push_approval") if key in reviews}
+        for key in ("dismissal_restrictions", "bypass_pull_request_allowances"):
+            if reviews.get(key) is not None:
+                settings[key] = actors(reviews[key])
+        body["required_pull_request_reviews"] = settings
+    return body
+
+
 class Provider(ABC):
     def __init__(self, repo: Path, remote: str, sup: Supervisor):
         self.repo = repo
@@ -238,15 +268,11 @@ class _GitHub(Provider):
         except ProviderError as exc:
             if "branch not protected" not in str(exc).lower():
                 raise
-            self._api(endpoint, "--method", "PUT", body={
-                "required_status_checks": required, "enforce_admins": None,
-                "required_pull_request_reviews": None, "restrictions": None,
-                "allow_force_pushes": False, "allow_deletions": False,
-            })
-            return
+            protection = {}
         checks = protection.get("required_status_checks")
         if checks is None:
-            self._api(f"{endpoint}/required_status_checks", "--method", "PATCH", body=required)
+            self._api(endpoint, "--method", "PUT",
+                      body=_github_protection_body(protection, required))
         elif (check not in (checks.get("contexts") or [])
               and all(row["context"] != check for row in checks.get("checks") or [])):
             self._api(f"{endpoint}/required_status_checks/contexts", "--method", "POST",
@@ -255,7 +281,7 @@ class _GitHub(Provider):
     def ci(self, number_or_ref: Union[int, str]) -> tuple[str, str]:
         if isinstance(number_or_ref, int):
             result = self._run(*self._gh_args(
-                "pr", "checks", str(number_or_ref), "--json", "bucket,link"))
+                "pr", "checks", str(number_or_ref), "--json", "bucket,link,name,state"))
             if result.exit_code == 1 and "no checks reported on the " in result.stderr.lower():
                 return "none", ""
             if result.exit_code not in (0, 1, 8) or not result.stdout.strip():
@@ -263,31 +289,46 @@ class _GitHub(Provider):
             rows = _json(result.stdout)
         else:
             endpoint = f"/commits/{quote(number_or_ref, safe='')}"
-            rows = [dict(bucket=_github_bucket(run), link=run["details_url"])
+            rows = [dict(bucket=_github_bucket(run), link=run["details_url"], name=run["name"],
+                         state=run["conclusion"])
                     for run in self._api_rows(f"{endpoint}/check-runs", "check_runs")]
             buckets = {"success": "pass", "failure": "fail", "error": "fail"}
             rows.extend(dict(bucket=buckets.get(status["state"], "pending"),
-                             link=status["target_url"])
+                             link=status["target_url"], name=status["context"],
+                             state=status["state"])
                         for status in self._api_rows(f"{endpoint}/status", "statuses"))
         status = _ci_status(row["bucket"] for row in rows)
         runs = {}
+        logs = []
         for row in rows:
             if row["bucket"] not in {"fail", "cancel"}:
                 continue
             path = urlsplit(row["link"] or "").path
             match = re.search(r"/actions/runs/(\d+)(?:/job/(\d+))?", path)
             if match:
-                runs.setdefault(match[1], set()).add(match[2])
-        logs = []
-        for run, jobs in runs.items():
-            try:
-                logs.append(self._command(*self._gh_args("run", "view", run, "--log-failed")))
-            except ProviderError:
-                if None in jobs:
-                    raise
-                for job in sorted(jobs):
-                    logs.append(self._api(f"/actions/jobs/{job}/logs"))
-        return status, "\n".join(filter(None, logs))
+                run, job = match.groups()
+                if run not in runs:
+                    runs[run] = self._log_or_empty(
+                        self._command, *self._gh_args("run", "view", run, "--log-failed"))
+                    if runs[run]:
+                        logs.append(runs[run])
+                if runs[run] and row["bucket"] != "cancel":
+                    continue
+                if job:
+                    log = self._log_or_empty(self._api, f"/actions/jobs/{job}/logs")
+                    if log:
+                        logs.append(log)
+                        continue
+            logs.append(f"{row['name']} ({row['state']}): {row['link'] or ''}".rstrip())
+        return status, "\n".join(logs)
+
+    @staticmethod
+    def _log_or_empty(command, *args):
+        try:
+            output = command(*args)
+        except ProviderError:
+            return ""
+        return output if output.strip() else ""
 
     def _api_rows(self, endpoint, key=None):
         page = 1
@@ -312,12 +353,15 @@ class _GitLab(Provider):
         host, path = self._lab_target
         return "glab", *args, "--repo", f"https://{host}/{path}"
 
-    def _api(self, endpoint="", project=None, paginate=False):
+    def _api(self, endpoint="", *args, project=None, paginate=False, raw=False):
         host, path = self._lab_target
-        args = ("--paginate", "--output", "ndjson") if paginate else ()
+        if paginate:
+            args = (*args, "--paginate", "--output", "ndjson")
         project = str(project) if project is not None else quote(path, safe="")
         stdout = self._command("glab", "api", f"projects/{project}{endpoint}",
                                "--hostname", host, *args)
+        if raw:
+            return stdout
         if paginate:
             return [_json(line) for line in stdout.splitlines() if line.strip()]
         return _json(stdout)
@@ -369,15 +413,39 @@ class _GitLab(Provider):
         return {"push": level >= 30, "admin": level >= 40}
 
     def require_check(self, branch: str, check: str) -> None:
-        raise ProviderError("GitLab cannot require a named CI job on one branch")
+        # GitLab enforces pipeline success for all merge requests in the project.
+        self._api("", "--method", "PUT", "--field", "only_allow_merge_if_pipeline_succeeds=true")
+
+    def _pipeline_matches(self, pipeline, head):
+        sha = pipeline["sha"]
+        if sha == head:
+            return True
+        # Merged-results pipelines run on a temporary merge commit.
+        try:
+            commit = self._api(f"/repository/commits/{sha}", project=pipeline.get("project_id"))
+        except ProviderError as exc:
+            if not re.search(r"\b404\b", str(exc)):
+                raise
+            return False
+        parents = commit["parent_ids"]
+        return len(parents) > 1 and head in parents
 
     def ci(self, number_or_ref: Union[int, str]) -> tuple[str, str]:
         if isinstance(number_or_ref, int):
             row = self._view(number_or_ref)
             pipeline = row.get("head_pipeline")
-            if not pipeline or pipeline["sha"] != row["sha"]:
-                source = row["source_project_id"]
-                pipeline = self._pipeline(row["sha"], row["source_branch"], source) if source else None
+            if not pipeline or not self._pipeline_matches(pipeline, row["sha"]):
+                candidates = self._api(f"/merge_requests/{number_or_ref}/pipelines", paginate=True)
+                latest = max(candidates, key=lambda item: item["id"], default=None)
+                if (latest and (not pipeline or latest["id"] > pipeline["id"])
+                        and self._pipeline_matches(latest, row["sha"])):
+                    pipeline = latest
+                elif pipeline or latest:
+                    return "pending", "GitLab pipeline could not be matched to the current MR head"
+                else:
+                    source = row["source_project_id"]
+                    pipeline = (self._pipeline(row["sha"], row["source_branch"], source)
+                                if source else None)
         elif re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", number_or_ref):
             pipeline = self._pipeline(number_or_ref)
         else:
@@ -388,12 +456,15 @@ class _GitLab(Provider):
         state = pipeline["status"]
         if state in {"success", "skipped"}:
             return "green", ""
+        if state == "manual":
+            return "red", "GitLab pipeline is blocked waiting for a manual job"
         if state not in {"failed", "canceled"}:
             return "pending", ""
-        jobs = self._api(f"/pipelines/{pipeline['id']}/jobs?scope[]=failed",
-                         project=pipeline.get("project_id"), paginate=True)
-        logs = [self._command(*self._glab_args("ci", "trace", job["web_url"])) for job in jobs]
-        return "red", "\n".join(filter(None, logs))
+        project = pipeline.get("project_id")
+        jobs = self._api(f"/pipelines/{pipeline['id']}/jobs?scope%5B%5D=failed",
+                         project=project, paginate=True)
+        logs = [self._api(f"/jobs/{job['id']}/trace", project=project, raw=True) for job in jobs]
+        return "red", "\n".join(filter(None, logs)) or f"GitLab pipeline {pipeline['id']} {state}"
 
     def _pipeline(self, sha, ref=None, project=None):
         filters = {"sha": sha, "per_page": 1}

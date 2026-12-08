@@ -10,6 +10,8 @@ from lemma.provider import ProviderError, get
 HEAD = "a" * 40
 MERGE = "b" * 40
 PROJECT = "https://gitlab.com/group/subgroup/project"
+LAB_SLUG = "group%2Fsubgroup%2Fproject"
+PAGINATE = ("--paginate", "--output", "ndjson")
 
 
 class ScriptedSupervisor:
@@ -22,7 +24,10 @@ class ScriptedSupervisor:
         assert tuple(argv) == expected
         assert cwd == self.repo
         assert 0 < timeout_s < float("inf")
-        assert stdin == input_text
+        if isinstance(input_text, dict):
+            assert json.loads(stdin) == input_text
+        else:
+            assert stdin == input_text
         return result
 
     def assert_finished(self):
@@ -43,10 +48,10 @@ def api(path, *args, **kwargs):
     return step("glab", "api", f"projects/{path}", "--hostname", "gitlab.com", *args, **kwargs)
 
 
-def gitlab(repo, *steps):
+def gitlab(repo, *steps, before_remote=()):
     remote = step("git", "remote", "get-url", "--", "publish",
                   stdout="git@gitlab.com:group/subgroup/project.git\n")
-    sup = ScriptedSupervisor(repo, (remote, *steps))
+    sup = ScriptedSupervisor(repo, (*before_remote, remote, *steps))
     return get("gitlab", repo, "publish", sup), sup
 
 
@@ -55,17 +60,20 @@ def mr(**overrides):
                 state="opened", source_branch="task", source_project_id=42, **overrides)
 
 
-def test_gitlab_reuses_project_mr_after_create(tmp_path):
+@pytest.mark.parametrize("already_exists", [False, True])
+def test_gitlab_reuses_project_mr_after_create(tmp_path, already_exists):
     query = "42/merge_requests?state=opened&source_branch=task&scope=all"
     unrelated = dict(mr(), iid=8, source_project_id=43)
     lookup = api(query, "--paginate", "--output", "ndjson", stdout=json.dumps(unrelated))
     found = api(query, "--paginate", "--output", "ndjson",
                 stdout="\n".join(map(json.dumps, [unrelated, mr()])))
-    project = api("group%2Fsubgroup%2Fproject", data={"id": 42})
+    project = api(LAB_SLUG, data={"id": 42})
     remote, sup = gitlab(
         tmp_path, project, lookup,
         lab("mr", "create", "--source-branch=task", "--target-branch=main", "--title=Title",
-            "--description-file", "-", "--yes", stdin="Some\nbody\n"),
+            "--description-file", "-", "--yes", stdin="Some\nbody\n",
+            code=int(already_exists), stderr="Another open merge request already exists"
+            if already_exists else ""),
         project, found, project, found, lab("mr", "close", "7"),
     )
     opened = {"number": 7, "url": mr()["web_url"], "head_sha": HEAD, "state": "open"}
@@ -75,44 +83,123 @@ def test_gitlab_reuses_project_mr_after_create(tmp_path):
     sup.assert_finished()
 
 
-@pytest.mark.parametrize("races", [False, True])
-def test_gitlab_merge_uses_server_side_sha_guard(tmp_path, races):
+@pytest.mark.parametrize(("error", "match", "commit_fields", "expected"), [
+    ("409 SHA does not match HEAD of source branch", "^head moved$", {}, None),
+    ("405 Method Not Allowed", "405 Method Not Allowed", {}, None),
+    ("", "", {"merge_commit_sha": MERGE}, MERGE),
+    ("", "", {"squash_commit_sha": MERGE}, MERGE),
+    ("", "", {}, HEAD),
+])
+def test_gitlab_merge_uses_server_side_sha_guard(tmp_path, error, match, commit_fields, expected):
     view = lab("mr", "view", "7", "--output", "json", data=mr())
     command = ("mr", "merge", "7", "--sha", HEAD, "--message=Merge",
                "--auto-merge=false", "--remove-source-branch=false", "--yes")
-    if races:
-        merge = lab(*command, code=1, stderr="409 SHA does not match HEAD of source branch")
-        remote, sup = gitlab(tmp_path, view, merge)
-        with pytest.raises(ProviderError, match="^head moved$"):
+    if error:
+        remote, sup = gitlab(tmp_path, view, lab(*command, code=1, stderr=error))
+        with pytest.raises(ProviderError, match=match):
             remote.merge(7, HEAD, "Merge")
     else:
-        merged = dict(mr(), state="merged", merge_commit_sha=MERGE)
+        merged = dict(mr(), state="merged", **commit_fields)
         remote, sup = gitlab(tmp_path, view, lab(*command),
                              lab("mr", "view", "7", "--output", "json", data=merged))
-        assert remote.merge(7, HEAD, "Merge") == MERGE
+        assert remote.merge(7, HEAD, "Merge") == expected
     sup.assert_finished()
 
 
 @pytest.mark.parametrize(("state", "expected"), [
-    (None, ("none", "")), ("running", ("pending", "")), ("success", ("green", "")),
+    ("running", ("pending", "")),
     ("failed", ("red", "first failure\nsecond failure")),
 ])
-def test_gitlab_ci_uses_current_sha_and_failed_job_traces(tmp_path, state, expected):
+def test_gitlab_ci_reads_merged_results_pipeline(tmp_path, state, expected):
     view = lab("mr", "view", "7", "--output", "json",
-               data=mr(head_pipeline={"id": 1, "sha": MERGE, "status": "success"}))
-    rows = [{"id": 17, "project_id": 42, "status": state}] if state else []
-    steps = [view, api(f"42/pipelines?sha={HEAD}&per_page=1&ref=task", data=rows)]
+               data=mr(head_pipeline={"id": 17, "project_id": 43, "sha": MERGE, "status": state}))
+    steps = [view, api(f"43/repository/commits/{MERGE}", data={"parent_ids": ["c" * 40, HEAD]})]
     if state == "failed":
-        urls = [f"{PROJECT}/-/jobs/{i}" for i in (101, 102)]
         steps.extend([
-            api("42/pipelines/17/jobs?scope[]=failed",
-                "--paginate", "--output", "ndjson",
-                stdout="\n".join(json.dumps({"web_url": url}) for url in urls)),
-            lab("ci", "trace", urls[0], stdout="first failure"),
-            lab("ci", "trace", urls[1], stdout="second failure"),
+            api("43/pipelines/17/jobs?scope%5B%5D=failed", *PAGINATE,
+                stdout='{"id": 101}\n{"id": 102}\n'),
+            api("43/jobs/101/trace", stdout="first failure"),
+            api("43/jobs/102/trace", stdout="second failure"),
         ])
     remote, sup = gitlab(tmp_path, *steps)
     assert remote.ci(7) == expected
+    sup.assert_finished()
+
+
+@pytest.mark.parametrize("found", [False, True])
+def test_gitlab_ci_checks_mr_pipelines_when_head_pipeline_is_stale(tmp_path, found):
+    stale = {"id": 17, "project_id": 43, "sha": MERGE, "status": "success"}
+    rows = [stale]
+    if found:
+        rows.append({"id": 18, "project_id": 43, "sha": HEAD, "status": "success"})
+    remote, sup = gitlab(
+        tmp_path, lab("mr", "view", "7", "--output", "json", data=mr(head_pipeline=stale)),
+        api(f"43/repository/commits/{MERGE}", code=1, stderr="glab: 404 Commit Not Found (HTTP 404)"),
+        api(f"{LAB_SLUG}/merge_requests/7/pipelines", *PAGINATE,
+            stdout="\n".join(map(json.dumps, rows))),
+    )
+    status, logs = remote.ci(7)
+    if found:
+        assert (status, logs) == ("green", "")
+    else:
+        assert status == "pending"
+        assert "current MR head" in logs
+    sup.assert_finished()
+
+
+@pytest.mark.parametrize(("state", "expected"), [
+    ("success", ("green", "")),
+    ("skipped", ("green", "")),
+    ("manual", ("red", "GitLab pipeline is blocked waiting for a manual job")),
+    ("canceled", ("red", "GitLab pipeline 17 canceled")),
+])
+def test_gitlab_ci_uses_matching_head_pipeline(tmp_path, state, expected):
+    pipeline = {"id": 17, "project_id": 42, "sha": HEAD, "status": state}
+    steps = [lab("mr", "view", "7", "--output", "json", data=mr(head_pipeline=pipeline))]
+    if state == "canceled":
+        steps.append(api("42/pipelines/17/jobs?scope%5B%5D=failed", *PAGINATE))
+    remote, sup = gitlab(tmp_path, *steps)
+    assert remote.ci(7) == expected
+    sup.assert_finished()
+
+
+@pytest.mark.parametrize(("ref", "found"), [(HEAD, True), ("task", True), (7, True), (7, False)])
+def test_gitlab_ci_reads_branch_pipelines_by_sha(tmp_path, ref, found):
+    steps = []
+    before_remote = ()
+    project = LAB_SLUG
+    ref_filter = ""
+    if ref == 7:
+        steps.extend([lab("mr", "view", "7", "--output", "json", data=mr()),
+                      api(f"{LAB_SLUG}/merge_requests/7/pipelines", *PAGINATE)])
+        project = "42"
+        ref_filter = "&ref=task"
+    elif ref == "task":
+        before_remote = (
+            step("git", "check-ref-format", "refs/heads/task"),
+            step("git", "ls-remote", "--heads", "--", "publish", "refs/heads/task",
+                 stdout=f"{HEAD}\trefs/heads/task\n"),
+        )
+        ref_filter = "&ref=task"
+    steps.append(api(f"{project}/pipelines?sha={HEAD}&per_page=1{ref_filter}",
+                     data=[{"id": 17, "status": "success"}] if found else []))
+    remote, sup = gitlab(tmp_path, *steps, before_remote=before_remote)
+    assert remote.ci(ref) == ("green" if found else "none", "")
+    sup.assert_finished()
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_gitlab_requires_pipeline_success_project_wide(tmp_path, allowed):
+    remote, sup = gitlab(tmp_path, api(
+        LAB_SLUG, "--method", "PUT", "--field", "only_allow_merge_if_pipeline_succeeds=true",
+        data={"only_allow_merge_if_pipeline_succeeds": True} if allowed else None,
+        code=0 if allowed else 1, stderr="" if allowed else "403 Forbidden",
+    ))
+    if allowed:
+        remote.require_check("main", "unit")
+    else:
+        with pytest.raises(ProviderError, match="403 Forbidden"):
+            remote.require_check("main", "unit")
     sup.assert_finished()
 
 
@@ -128,18 +215,146 @@ def test_gitlab_permissions_consider_inherited_access(tmp_path, level, expected)
     sup.assert_finished()
 
 
+GITHUB_PR = "https://github.com/acme/widget/pull/3"
+
+
+def gh(*argv, **kwargs):
+    return step("gh", *argv, "--repo", "github.com/acme/widget", **kwargs)
+
+
+def gh_api(path="", *args, **kwargs):
+    return step("gh", "api", f"repos/acme/widget{path}", "--hostname", "github.com", *args,
+                **kwargs)
+
+
+def github(repo, *steps):
+    remote = step("git", "remote", "get-url", "--", "publish",
+                  stdout="git@github.com:acme/widget.git")
+    sup = ScriptedSupervisor(repo, (remote, *steps))
+    return get("github", repo, "publish", sup), sup
+
+
+def github_view(ref="3", merged=False):
+    return gh("pr", "view", ref, "--json", "number,url,headRefOid,state,baseRefName,mergeCommit",
+              data={"number": 3, "url": GITHUB_PR, "headRefOid": HEAD,
+                    "state": "MERGED" if merged else "OPEN", "baseRefName": "main",
+                    "mergeCommit": {"oid": MERGE} if merged else None})
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_github_opens_or_reuses_pr_on_named_remote(tmp_path, existing):
+    steps = [gh_api("/pulls?head=acme%3Atask%2Fchild&state=open",
+                    data=[{"number": 3}] if existing else [])]
+    if not existing:
+        steps.append(gh("pr", "create", "--head=task/child", "--base=main", "--title=Title",
+                        "--body-file", "-", stdin="Body\n", stdout=GITHUB_PR + "\n"))
+    steps.append(github_view("3" if existing else GITHUB_PR))
+    remote, sup = github(tmp_path, *steps)
+    assert remote.open_pr("task/child", "main", "Title", "Body\n") == {
+        "number": 3, "url": GITHUB_PR, "head_sha": HEAD, "state": "open",
+    }
+    sup.assert_finished()
+
+
 def test_github_merge_refuses_a_required_queue(tmp_path):
-    sup = ScriptedSupervisor(tmp_path, (
-        step("git", "remote", "get-url", "--", "publish", stdout="git@github.com:acme/widget.git"),
-        step("gh", "pr", "view", "3", "--json", "number,url,headRefOid,state,baseRefName,mergeCommit",
-             "--repo", "github.com/acme/widget",
-             data={"number": 3, "url": "https://github.com/acme/widget/pull/3", "headRefOid": HEAD,
-                   "state": "OPEN", "baseRefName": "main", "mergeCommit": None}),
-        step("gh", "api", "repos/acme/widget/rules/branches/main?per_page=100&page=1",
-             "--hostname", "github.com", data=[{"type": "merge_queue"}]),
-    ))
+    remote, sup = github(
+        tmp_path, github_view(), gh_api("/rules/branches/main?per_page=100&page=1",
+                                      data=[{"type": "merge_queue"}]),
+    )
     with pytest.raises(ProviderError, match="requires a merge queue"):
-        get("github", tmp_path, "publish", sup).merge(3, HEAD, "Merge")
+        remote.merge(3, HEAD, "Merge")
+    sup.assert_finished()
+
+
+def test_github_merges_on_named_remote_after_checking_rules(tmp_path):
+    remote, sup = github(
+        tmp_path, github_view(), gh_api("/rules/branches/main?per_page=100&page=1", data=[]),
+        gh("pr", "merge", "3", "--merge", "--match-head-commit", HEAD,
+           "--subject=Merge task", "--body=Details"),
+        github_view(merged=True),
+    )
+    assert remote.merge(3, HEAD, "Merge task\n\nDetails") == MERGE
+    sup.assert_finished()
+
+
+def test_github_ci_uses_job_logs_when_run_logs_fail(tmp_path):
+    link = "https://github.com/acme/widget/actions/runs/10/job/11"
+    remote, sup = github(
+        tmp_path,
+        gh("pr", "checks", "3", "--json", "bucket,link,name,state",
+           data=[{"bucket": "fail", "link": link, "name": "unit", "state": "FAILURE"}]),
+        gh("run", "view", "10", "--log-failed", code=1, stderr="Run still in progress"),
+        gh_api("/actions/jobs/11/logs", stdout="unit failed\n"),
+    )
+    assert remote.ci(3) == ("red", "unit failed\n")
+    sup.assert_finished()
+
+
+def test_github_ci_describes_cancelled_check_with_empty_logs(tmp_path):
+    link = "https://github.com/acme/widget/actions/runs/10/job/11"
+    remote, sup = github(
+        tmp_path,
+        gh("pr", "checks", "3", "--json", "bucket,link,name,state",
+           data=[{"bucket": "cancel", "link": link, "name": "unit", "state": "CANCELLED"}]),
+        gh("run", "view", "10", "--log-failed"),
+        gh_api("/actions/jobs/11/logs", code=1, stderr="Not Found"),
+    )
+    assert remote.ci(3) == ("red", f"unit (CANCELLED): {link}")
+    sup.assert_finished()
+
+
+def test_github_ci_describes_failed_commit_status(tmp_path):
+    link = "https://ci.example.com/build/7"
+    remote, sup = github(
+        tmp_path, gh_api(f"/commits/{HEAD}/check-runs?per_page=100&page=1",
+                         data={"check_runs": []}),
+        gh_api(f"/commits/{HEAD}/status?per_page=100&page=1",
+               data={"statuses": [{"state": "failure", "context": "external", "target_url": link}]}),
+    )
+    assert remote.ci(HEAD) == ("red", f"external (failure): {link}")
+    sup.assert_finished()
+
+
+def test_github_permissions_and_require_check_on_named_remote(tmp_path):
+    endpoint = "/branches/release%2Fcurrent/protection"
+    protection = {
+        "enforce_admins": {"enabled": True},
+        "required_conversation_resolution": {"enabled": True},
+        "allow_force_pushes": {"enabled": False},
+        "allow_deletions": {"enabled": False},
+        "restrictions": {"users": [{"login": "dev"}], "teams": [{"slug": "release"}],
+                         "apps": [{"slug": "deploy"}]},
+        "required_pull_request_reviews": {
+            "url": "read-only",
+            "dismissal_restrictions": {"users": [{"login": "lead"}]},
+            "bypass_pull_request_allowances": {"apps": [{"slug": "release-bot"}]},
+            "required_approving_review_count": 2,
+            "require_last_push_approval": True,
+            "require_code_owner_reviews": True,
+        },
+    }
+    update = {
+        "required_status_checks": {"strict": False, "contexts": ["unit"]},
+        "enforce_admins": True,
+        "required_conversation_resolution": True,
+        "allow_force_pushes": False,
+        "allow_deletions": False,
+        "restrictions": {"users": ["dev"], "teams": ["release"], "apps": ["deploy"]},
+        "required_pull_request_reviews": {
+            "dismissal_restrictions": {"users": ["lead"], "teams": [], "apps": []},
+            "bypass_pull_request_allowances": {"users": [], "teams": [], "apps": ["release-bot"]},
+            "required_approving_review_count": 2,
+            "require_last_push_approval": True,
+            "require_code_owner_reviews": True,
+        },
+    }
+    remote, sup = github(
+        tmp_path, gh_api(data={"permissions": {"push": True, "admin": True}}),
+        gh_api(endpoint, data=protection), gh_api(endpoint, "--method", "PUT", "--input", "-",
+                                                stdin=update),
+    )
+    assert remote.permissions() == {"push": True, "admin": True}
+    remote.require_check("release/current", "unit")
     sup.assert_finished()
 
 
