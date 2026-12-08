@@ -7,8 +7,12 @@ Credits:
 
 - google/elephant-goldfish-model (Apache 2.0): the pattern and the plan personas are adapted from it.
 - yeameen/claude-code-review-council (MIT): the code review personas are adapted from it.
-- DietrichGebert/ponytail (MIT): the builder style principle.
-- addyosmani/agent-skills: CI ideas.
+- DietrichGebert/ponytail by Dietrich Gebert (MIT): builder simplicity and evidence-based review ideas.
+- superpowers by Jesse Vincent (MIT): review method, verification and severity calibration ideas; test-driven-development, systematic-debugging, verification-before-completion, receiving-code-review, executing-plans and the implementer prompt inspired the building and fixing methods.
+- getsentry/skills (Apache-2.0): focused code review and security investigation ideas.
+- addyosmani/agent-skills (MIT): review quality, mutation thinking, security, performance and CI ideas; incremental-implementation, test-driven-development, debugging-and-error-recovery, code-simplification and source-driven-development inspired the implementation, testing and simplicity guidance.
 - LiveBench (CC BY 4.0, https://livebench.ai/): benchmark scores in data/livebench.json.
+
+Lemma's reviewer, builder, fixer, test writer and ponytail prompt text is original, written in Lemma's own words and inspired by these sources rather than copied from them.
 
 Lemma is not affiliated with Google, Anthropic or OpenAI.
