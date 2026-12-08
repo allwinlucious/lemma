@@ -68,6 +68,9 @@ class Supervisor:
         self._lock = threading.RLock()
         self._live: Dict[int, subprocess.Popen] = {}
         self._closed = False
+        self._stop_watch = threading.Event()
+        self._watcher: Optional[threading.Thread] = None
+        self._handlers = {}
         # Invariant: while a thread is spawning, a child may exist that is not yet
         # in _live. A signal handled on that same thread in that window is deferred
         # (_pending_exit) and acted on by run() right after registration, so
@@ -209,15 +212,33 @@ class Supervisor:
 
         Must be called from the main thread (signal handlers live there).
         """
+        if self._watcher is not None:
+            return
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            signal.signal(sig, self._on_signal)
-        ppid = os.getppid()
+            self._handlers[sig] = signal.signal(sig, self._on_signal)
+        getppid = os.getppid
+        ppid = getppid()
 
         def watch():
-            while True:
-                if os.getppid() != ppid or not _pid_alive(self.parent_pid):
+            while not self._stop_watch.is_set():
+                if getppid() != ppid or not _pid_alive(self.parent_pid):
                     self.kill_all()
                     os._exit(EXIT_KILLED)  # sys.exit would only end this thread
-                time.sleep(self.poll_s)
+                self._stop_watch.wait(self.poll_s)
 
-        threading.Thread(target=watch, name="lemma-parent-watch", daemon=True).start()
+        self._watcher = threading.Thread(target=watch, name="lemma-parent-watch", daemon=True)
+        self._watcher.start()
+
+    def close(self) -> None:
+        """Stop an installed watcher and restore signal handlers on the main thread."""
+        if self._watcher is None:
+            return
+        self._stop_watch.set()
+        self._watcher.join()
+        try:
+            self.kill_all()
+        finally:
+            for sig, handler in self._handlers.items():
+                signal.signal(sig, handler)
+            self._watcher = None
+            self._handlers.clear()

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -30,6 +31,14 @@ def _reading(left, window, reset):
     return {"left": left, "window": window, "resets_at": reset}
 
 
+def _left_from_usage(used, limit):
+    if type(used) not in (int, float) or used < 0 or (
+        isinstance(used, float) and not math.isfinite(used)
+    ):
+        raise ValueError("invalid quota usage")
+    return 0 if used >= limit else 100 * (limit - used) / limit
+
+
 def _run(sup, cli, *args):
     return sup.run([cli, *args], Path.cwd(), 30 - 2 * GRACE_S,
                    env=goldfish_env(cli), replace_env=True)
@@ -46,29 +55,34 @@ def _stdout(result):
 def _agy(sup):
     response = json.loads(_stdout(_run(sup, "agy", "usage", "--json")))["result"]["response"]
     groups = {}
+    unused = {}
     for line in response.splitlines():
         fields = line.strip().split("\t")
         if len(fields) != 4 or fields[1] not in ("5h", "7d"):
             continue
         group, window, percent, reset = fields
-        if reset.startswith("1970-"):
-            continue
         if not percent.endswith("%"):
             raise ValueError("agy quota percentage missing %")
         reading = _reading(float(percent[:-1]), window, reset)
-        if group not in groups or reading["left"] < groups[group]["left"]:
+        if reset.startswith("1970-"):
+            unused.setdefault(group, _reading(100, window, reset))
+        elif group not in groups or reading["left"] < groups[group]["left"]:
             groups[group] = reading
-    return groups
+    if not groups and not unused:
+        raise ValueError("agy returned no 5h or 7d quota rows")
+    return {**unused, **groups}
 
 
 def _claude(sup):
     result = _run(sup, "claude", "-p", "reply ok", "--model", CLAUDE_PROBE_MODEL,
                   "--output-format", "stream-json", "--verbose", "--setting-sources", "",
                   "--strict-mcp-config", "--tools", "")
+    if result.timed_out:
+        raise TimeoutError("quota probe timed out")
     if any(CREDIT_DENIAL in stream.lower() for stream in (result.stdout, result.stderr)):
         return {"error": "%s %s" % (CLAUDE_PROBE_MODEL, CREDIT_DENIAL)}
     info = {}
-    for line in _stdout(result).splitlines():
+    for line in result.stdout.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
@@ -80,8 +94,12 @@ def _claude(sup):
     for key, window in (("five_hour", "5h"), ("seven_day", "7d")):
         if windows.get(key) is not None:
             data = windows[key]
-            readings.append(_reading(100 * (1 - data["utilization"]), window, data.get("resetsAt")))
-    return {"all": min(readings, key=lambda r: r["left"])} if readings else {}
+            left = _left_from_usage(data["utilization"], 1)
+            readings.append(_reading(left, window, data.get("resetsAt")))
+    if readings:
+        return {"all": min(readings, key=lambda r: r["left"])}
+    _stdout(result)  # A nonzero exit is an error when it provided no reading.
+    return {}
 
 
 def _rpc_messages(stdout, deadline):
@@ -126,9 +144,10 @@ def _codex(sup):
     for key in ("primary", "secondary"):
         data = limits.get(key)
         if data is not None:
-            window = {300: "5h", 10080: "7d"}.get(data["windowDurationMins"])
+            window = {300: "5h", 10080: "7d"}.get(data.get("windowDurationMins"))
             if window:
-                readings.append(_reading(100 - data["usedPercent"], window, data.get("resetsAt")))
+                left = _left_from_usage(data["usedPercent"], 100)
+                readings.append(_reading(left, window, data.get("resetsAt")))
     if not readings:
         raise ValueError("codex returned no 5h or 7d quota window")
     return {"all": min(readings, key=lambda r: r["left"])}

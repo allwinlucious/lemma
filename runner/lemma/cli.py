@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -150,11 +151,10 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _execute(m: dict, store: StateStore, run_dir: Path, parent_pid: int) -> int:
-    sup = Supervisor(parent_pid=parent_pid)
-    sup.install()
-    backoff = float(os.environ.get("LEMMA_BACKOFF_S", "30"))
-    result = Scheduler(m, store, sup, run_dir, backoff_s=backoff).run()
-    print(write_report(m, store.load(), run_dir))
+    with _supervisor(parent_pid) as sup:
+        backoff = float(os.environ.get("LEMMA_BACKOFF_S", "30"))
+        result = Scheduler(m, store, sup, run_dir, backoff_s=backoff).run()
+        print(write_report(m, store.load(), run_dir))
     return EXIT_OK if result == "complete" else EXIT_PARTIAL
 
 
@@ -282,7 +282,8 @@ def _discovered_from(path: Optional[Path], parent_pid: int
     """Signed-in CLIs, probed (under a supervisor tied to the session) or from a file."""
     from . import discovery
     if path is None:
-        return discovery.discover(_supervisor(parent_pid))
+        with _supervisor(parent_pid) as sup:
+            return discovery.discover(sup)
     data = _read_json(path, "discovered")
     try:
         return {c: (DetectInfo(bool(d["installed"]), str(d["version"]), bool(d["signed_in"])),
@@ -294,7 +295,8 @@ def _discovered_from(path: Optional[Path], parent_pid: int
 
 def _discover(args, parent_pid: int) -> int:
     from . import discovery
-    _out(_discovered_json(discovery.discover(_supervisor(parent_pid), include_signed_out=True)))
+    with _supervisor(parent_pid) as sup:
+        _out(_discovered_json(discovery.discover(sup, include_signed_out=True)))
     return EXIT_OK
 
 
@@ -308,7 +310,8 @@ def _scores(args, parent_pid=None) -> int:
 
 def _quota(args, parent_pid: int) -> int:
     from .quota import read_quota
-    _out(read_quota(_supervisor(parent_pid), SESSION_CLIS))
+    with _supervisor(parent_pid) as sup:
+        _out(read_quota(sup, SESSION_CLIS))
     return EXIT_OK
 
 
@@ -344,7 +347,8 @@ def _lineup(args, parent_pid: int) -> int:
     quota = _quota_file(args.quota) if args.quota else None
     found = _discovered_from(args.discovered, parent_pid)
     if found and not (args.quota or args.no_quota):
-        quota = read_quota(_supervisor(parent_pid), found)
+        with _supervisor(parent_pid) as sup:
+            quota = read_quota(sup, found)
     available = [m for _, models in found.values() for m in models]
     scores = load_scores(need=frozenset(m.base for m in available),
                          max_age_days=config["score_max_age_days"])
@@ -383,7 +387,8 @@ def _preflight(args, parent_pid: int) -> int:
     if args.discovered:  # nothing to probe
         problems = preflight(m, None, _discovered_from(args.discovered, parent_pid))
     else:
-        problems = preflight(m, _supervisor(parent_pid))
+        with _supervisor(parent_pid) as sup:
+            problems = preflight(m, sup)
     _out(problems)
     return EXIT_PARTIAL if any(not p.startswith("warning:") for p in problems) else EXIT_OK
 
@@ -402,10 +407,14 @@ def _slots_file(path: Path) -> Dict[str, List[dict]]:
     return slots
 
 
-def _supervisor(parent_pid: int) -> Supervisor:
+@contextmanager
+def _supervisor(parent_pid: int):
     sup = Supervisor(parent_pid=parent_pid)
     sup.install()
-    return sup
+    try:
+        yield sup
+    finally:
+        sup.close()
 
 
 def _backoff() -> float:
@@ -420,8 +429,9 @@ def _review_plan(args, parent_pid: int) -> int:
     if not args.repo.is_dir():
         raise _BadInput("repo %s not found" % args.repo)
     try:
-        res = review_plan(args.plan, args.repo, args.lead_family, slots,
-                          _supervisor(parent_pid), args.out, backoff_s=_backoff())
+        with _supervisor(parent_pid) as sup:
+            res = review_plan(args.plan, args.repo, args.lead_family, slots,
+                              sup, args.out, backoff_s=_backoff())
     except gitops.GitError as e:
         raise _BadInput("repo %s: %s" % (args.repo, e))
     return _review_out(res, args.out)
@@ -437,8 +447,9 @@ def _review(args, parent_pid: int) -> int:
                           check=False):
             raise _BadInput("repo %s: unknown ref %s" % (args.repo, ref))
     try:
-        res = review_branch(args.repo, args.base, args.head, args.panel, args.author_family,
-                            slots, _supervisor(parent_pid), args.out, backoff_s=_backoff())
+        with _supervisor(parent_pid) as sup:
+            res = review_branch(args.repo, args.base, args.head, args.panel, args.author_family,
+                                slots, sup, args.out, backoff_s=_backoff())
     except gitops.GitError as e:
         raise _BadInput("repo %s: %s" % (args.repo, e))
     return _review_out(res, args.out)

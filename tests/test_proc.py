@@ -135,6 +135,23 @@ def test_run_refused_after_kill_all(tmp_path):
         sup.shell("true", tmp_path, 10)
 
 
+def test_piped_kills_grandchildren_on_context_exit(tmp_path):
+    sup = Supervisor()
+    with sup.piped(["sh", "-c", "sleep 300 & echo $! > pidfile; wait"], tmp_path, {}) as child:
+        pid = _wait_pid_in(tmp_path / "pidfile")
+        assert _alive(pid)
+    assert child.poll() is not None
+    assert _wait_gone([pid], 7)
+
+
+def test_piped_refused_after_kill_all(tmp_path):
+    sup = Supervisor()
+    sup.kill_all()
+    with pytest.raises(RuntimeError, match="supervisor is shutting down"):
+        with sup.piped(["true"], tmp_path, {}):
+            pytest.fail("piped spawned a process after shutdown")
+
+
 def test_signal_during_spawn_is_deferred_and_child_killed(tmp_path, monkeypatch):
     """A signal after fork but before registration must not orphan the child."""
     sup = Supervisor()

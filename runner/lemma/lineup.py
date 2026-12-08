@@ -10,7 +10,7 @@ from typing import Callable, Dict, List, Optional
 
 from lemma.adapters.base import ModelInfo
 from lemma.config import EFFORTS, RISKS
-from lemma.quota import CLAUDE_PROBE_MODEL, CREDIT_DENIAL, group_for
+from lemma.quota import CREDIT_DENIAL, group_for
 from lemma.scores import load_weights, normalize, resolve, role_score
 
 PANELS = {"trivial": ["requirements_logic"],
@@ -85,25 +85,24 @@ class _Proposer:
         claude_error = self.quota.get("claude", {}).get("error", "")
         usable = []
         for m in sorted(available, key=lambda m: (m.cli, m.id)):
-            if not m.family:
+            if m.cli == "claude" and CREDIT_DENIAL in claude_error.lower():
+                self.note("%s (%s): unusable, %s" % (m.id, m.cli, CREDIT_DENIAL))
+            elif not m.family:
                 self.note("%s (%s): unknown family, not used" % (m.id, m.cli))
             elif m.id in banned_models or m.base in banned_models:
                 self.note("%s (%s): banned model, not used" % (m.id, m.cli))
             elif m.family in banned_fams:
                 self.note("%s (%s): banned family %s, not used" % (m.id, m.cli, m.family))
-            elif (m.cli == "claude" and CLAUDE_PROBE_MODEL in (m.id, m.base)
-                  and CREDIT_DENIAL in claude_error.lower()):
-                self.note("%s (%s): unusable, %s" % (m.id, m.cli, CREDIT_DENIAL))
             else:
                 usable.append(m)
         self.models = usable
         self._rows = {(m.cli, m.id): resolve(scores, m) for m in usable}
         self._shared_tiers = {}
-        if quota is not None:
-            for m in usable:
-                identity = self.identity(m)
-                previous = self._shared_tiers.get(identity, m.tier)
-                self._shared_tiers[identity] = max((previous, m.tier), key=self.tier_score)
+        for m in usable:
+            identity = self.identity(m)
+            previous = self._shared_tiers.get(identity)
+            self._shared_tiers[identity] = max(
+                (previous, m.tier), key=lambda tier: (self.tier_score(tier), tier is not None))
         # degraded when at most one family can fill the edit roles (builder, test writer):
         # then the test writer cannot be independent of the builder. Reviewers still prefer
         # another family when one is available (pick's avoid).
