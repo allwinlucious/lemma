@@ -11,12 +11,22 @@ You need Python 3.9 or newer, git, and at least two signed-in model CLIs.
 
 ## Codex
 
-Copy or link each folder in `skills/` into `~/.agents/skills/`:
+Link each folder in `skills/` into `~/.agents/skills/`. The loop replaces existing symlinks and reports other collisions.
 
-```
+```sh
 git clone https://github.com/allwinlucious/lemma
-mkdir -p ~/.agents/skills
-ln -sfn "$PWD/lemma/skills/"* ~/.agents/skills/
+mkdir -p "$HOME/.agents/skills"
+for skill in "$PWD/lemma/skills/"*; do
+    [ -d "$skill" ] || continue
+    dest="$HOME/.agents/skills/${skill##*/}"
+    if [ -L "$dest" ]; then
+        ln -sfn "$skill" "$dest"
+    elif [ -e "$dest" ]; then
+        printf 'Skipping existing path: %s\n' "$dest" >&2
+    else
+        ln -s "$skill" "$dest"
+    fi
+done
 ```
 
 ## Antigravity (agy)

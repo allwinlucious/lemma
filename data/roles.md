@@ -13,8 +13,12 @@ The lead reads this when it reviews the proposed lineup before approval. For eac
 | Integration test writer | Writes the run-level integration tests after all tasks merge | Understanding of the whole plan and end-to-end flows | edit inside the run worktree | Not the lead's family |
 | Lead goldfish | Answers one narrow question in a fixed format (CI-config approval, fix or revert a red run branch, write a fix task) | The lead's own CLI and model, for consistent judgement | read-only | Same as the lead |
 
-Model: the top score for the role among models that keep the family rules (LiveBench, or the name-pattern tier when unscored). Effort scales with the task's risk: trivial → low, routine → medium, high → high (config can override); reviewers run one effort step above the builder where the model offers it.
+An eligible pin wins among models that keep the family rules. For an unpinned reviewer slot, a family unused by earlier reviewers in the panel is preferred over a higher score. Otherwise the highest role score wins (LiveBench, or the name-pattern tier when unscored). Effort scales with the task's risk (trivial → low, routine → medium, high → high, with config overrides). Reviewers run one effort step above the builder where the model offers it.
 
 Panel size follows risk: trivial gets 1 reviewer (requirements & logic); routine 2 (requirements & logic, tests & CI); high 5 (requirements & logic, regression, robustness (blind), security, tests & CI). A task marked performance-sensitive also gets a performance reviewer.
 
 A slot whose CLI cannot enforce its role's permissions is unavailable. Read-only roles may read their cwd plus the directory holding the diff; the blind reviewer gets only its own directory with the diff copy. Codex's read-only sandbox can read the whole disk (it blocks writes and network), so a blind codex reviewer is blind by its prompt only. agy goldfish run with the user's own agy configuration (settings, MCP servers, plugins): agy 1.5.25 has no flag to ignore it.
+
+Claude Code edit roles can also write to Claude's own per-user temporary directory through Bash.
+
+Goldfish inherit the shared variables in `data/env_allow.json`, including proxy settings without credentials and CA settings, plus their CLI's own entries. Claude Code gets `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` and `CLAUDE_CONFIG_DIR`. Codex gets `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `CODEX_HOME`. agy gets `GEMINI_API_KEY`, `GOOGLE_API_KEY` and `GOOGLE_CLOUD_PROJECT`. Lemma filters out other credential and provider variables, including Bedrock and Vertex switches and cloud credential file paths.

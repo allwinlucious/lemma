@@ -212,6 +212,15 @@ def test_slot_cli_must_be_known(make_manifest):
     assert has(validate(m), "lead", "gpt")
 
 
+@pytest.mark.parametrize("efforts", ["high", [1]])
+def test_efforts_must_be_list_of_strings(make_manifest, efforts):
+    """R12: Malformed effort lists produce a slot-specific problem."""
+    m = make_manifest()
+    m["lineup"]["T1"]["builder"][0]["efforts"] = efforts
+    problems = validate(m)
+    assert has(problems, "lineup.T1.builder[0]", "efforts"), problems
+
+
 @pytest.mark.parametrize("repo", ["relative/repo", "./repo", "~/repo", 5])
 def test_repo_must_be_absolute(make_manifest, repo):
     assert has(validate(make_manifest(repo=repo)), "repo", "absolute")
