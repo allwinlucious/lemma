@@ -50,19 +50,31 @@ _LEADING = {"if", "then", "else", "elif", "while", "until", "do", "!", "{", "(",
 _SKIP = {"for", "in", "function", "select"}
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _OPS = {"&&", "||", ";", "|", "&", ";;", "|&"}
+# Match longer operators first. Adjacent quoted and unquoted fragments form one word.
+_SHELL_TOKEN = re.compile(
+    r"""(?P<skip>[ \t\r\n]+|\#[^\n]*)|"""
+    r""";;|&&|\|\||\|&|<<-?|>>|<>|>&|<&|>\||[();<>|&]|"""
+    r"""(?:[^ \t\r\n();<>|&'"`\\]+|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|"""
+    r"""`(?:[^`\\]|\\[\s\S])*`)+"""
+)
+
+
+def _shell_words(cmd: str) -> Iterator[str]:
+    """Keep quotes in words so literal punctuation and shell operators stay distinct."""
+    start = 0
+    while start < len(cmd):
+        token = _SHELL_TOKEN.match(cmd, start)
+        if token is None:
+            raise ValueError("unclosed shell quote or escape")
+        if token.group("skip") is None:
+            yield token.group()
+        start = token.end()
 
 
 def _missing_word(cmd: str, repo: Path, path: Optional[str]) -> Optional[str]:
     """First command word (per shell segment) not found on PATH or in the repo."""
     try:
-        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        words = deque()
-        for word in lex:
-            if word in (");;", ";;(", ");;("):
-                words.extend(word.replace(";;", " ;; ").split())
-            else:
-                words.append(word)
+        words = deque(_shell_words(cmd))
     except ValueError:
         return cmd
 
@@ -77,9 +89,12 @@ def _missing_word(cmd: str, repo: Path, path: Optional[str]) -> Optional[str]:
             if word == "esac":
                 case_depth -= 1
             else:
-                # shlex also returns a literal ")" from quotes in the pattern.
-                while words and (word != ")" or words[0] in ("|", ")")):
+                while words and word != ")":
                     word = words.popleft()
+            continue
+        if word.startswith(("<", ">")):
+            if words:
+                words.popleft()
             continue
         if word in _OPS:
             in_pattern = word == ";;" and case_depth > 0
@@ -99,11 +114,19 @@ def _missing_word(cmd: str, repo: Path, path: Optional[str]) -> Optional[str]:
             wrapper = word
             continue
         if word == "case":
-            if len(words) >= 2:
-                words.popleft()  # subject
-                if words.popleft() == "in":
+            if words:
+                words.popleft()  # first word of the subject
+            depth = 0
+            while words:
+                word = words.popleft()
+                if word == "in" and depth == 0:
                     case_depth += 1
                     in_pattern = True
+                    break
+                if word == "(":
+                    depth += 1
+                elif word == ")":
+                    depth -= 1
             continue
         if word == "esac" and case_depth:
             case_depth -= 1
@@ -111,7 +134,13 @@ def _missing_word(cmd: str, repo: Path, path: Optional[str]) -> Optional[str]:
         if _ASSIGN.match(word) or word in _LEADING:
             continue
         at_command = False
-        if word in _BUILTINS or word in _SKIP or word.startswith(("$", "`")):
+        if word in _SKIP or word.startswith(("$", "`")):
+            continue
+        try:
+            word = shlex.split(word)[0]
+        except ValueError:
+            return cmd
+        if word in _BUILTINS or word.startswith(("$", "`")):
             continue
         if not (shutil.which(word, path=path) or (repo / word).is_file()):
             return word
@@ -197,7 +226,7 @@ def preflight(manifest: dict, sup, discovered: Optional[dict] = None) -> List[st
         editors = _edit_families(discovered, repo, table)
         if len(editors) >= 2:
             problems.append("run is marked degraded but these families can write independently: "
-                            "%s. Re-run the lineup" % ", ".join(sorted(editors)))
+                            "%s" % ", ".join(sorted(editors)))
         elif editors:
             problems.append(DEGRADED_WARNING)
         else:
