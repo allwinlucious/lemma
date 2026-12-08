@@ -75,9 +75,11 @@ class _Proposer:
                 self.note("quota %s: unknown" % cli)
             else:
                 for group, reading in sorted(readings.items()):
-                    self.note("quota %s / %s: %g%% left (%s, resets at %s)"
+                    reset = reading.get("resets_at")
+                    reset_note = "" if reset is None else ", resets at %s" % reset
+                    self.note("quota %s / %s: %g%% left (%s%s)"
                               % (cli, group, reading["left"], reading.get("window", "?"),
-                                 reading.get("resets_at")))
+                                 reset_note))
         weights = load_weights()
         self.tier_scores = weights["_tier_scores"]
         banned_models = set(config.get("ban_models") or [])

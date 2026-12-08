@@ -142,10 +142,15 @@ def test_agy_reports_unused_groups_and_retains_tightest_active_window(fake_quota
         f"Claude and GPT models\t5h\t0%\t{epoch}",
     ])
     fake_quota_clis(agy_stdout=json.dumps({"result": {"response": response}}))
-    assert quota.read_quota(Supervisor(), ["agy"])["agy"] == {
-        "Gemini Models": {"left": 100, "window": "5h", "resets_at": epoch},
+    readings = quota.read_quota(Supervisor(), ["agy"])
+    assert readings["agy"] == {
+        "Gemini Models": {"left": 100, "window": "5h", "resets_at": None},
         "Claude and GPT models": {"left": 40, "window": "5h", "resets_at": reset},
     }
+    gemini = ModelInfo("gemini-4-neon", "agy", "gemini", "strong", "gemini-4-neon", [])
+    notes = _propose([gemini], readings)["notes"]
+    assert "quota agy / Gemini Models: 100% left (5h)" in notes
+    assert f"quota agy / Claude and GPT models: 40% left (5h, resets at {reset})" in notes
 
 
 @pytest.mark.parametrize("response,error", [

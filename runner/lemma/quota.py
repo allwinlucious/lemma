@@ -65,7 +65,7 @@ def _agy(sup):
             raise ValueError("agy quota percentage missing %")
         reading = _reading(float(percent[:-1]), window, reset)
         if reset.startswith("1970-"):
-            unused.setdefault(group, _reading(100, window, reset))
+            unused.setdefault(group, _reading(100, window, None))
         elif group not in groups or reading["left"] < groups[group]["left"]:
             groups[group] = reading
     if not groups and not unused:

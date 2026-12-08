@@ -33,6 +33,7 @@ Reuse the lineup proposer to get ranked slots; it never touches the repo.
                "risk": "<panel>"}]}
    ```
 4. `"$LEMMA" lineup --draft "$OUT_BASE/draft.json" --out "$OUT_BASE/lineup.json" --discovered "$OUT_BASE/discovered.json"` (exit 1: no usable model, stop; exit 2: fix the draft per stderr).
+   Lineup checks each available CLI's quota. The Claude check makes one small Haiku call that uses quota. Use `--no-quota` to skip the probes or `--quota FILE` to use saved readings.
 5. Write `$OUT_BASE/slots.json`: for each persona in `lineup.T1.reviewers` of `lineup.json`, its ordered slot list **with every slot of the author family removed**. If a persona's list becomes empty, fill it from the remaining non-author slots of the other personas, then of `lineup.T1.test_writer` and `lineup.T1.builder`.
 
 6. If the code under review is untrusted (from outside contributors, an unknown branch) and any slot in `slots.json` uses `codex`, warn the user first: codex's read-only sandbox blocks writes and network but not reads, so a codex reviewer can read any file the user can, and a prompt injection in the code could steer what it reads into its report. Offer to drop the codex slots.
