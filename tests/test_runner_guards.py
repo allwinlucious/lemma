@@ -98,11 +98,12 @@ def test_lineup_omits_legacy_limits_and_rejects_bad_merge(make_manifest, repo, t
 
 def test_final_gate_rechecks_rejected_paths_on_resume(make_manifest, repo, fake_path, monkeypatch):
     first = final_tw()
-    first["write"]["src/helper.spec.js/not_a_test.py"] = "code\n"
+    bad_path = "src/helper.spec.js/production.py"
+    first["write"][bad_path] = "code\n"
     second = {"cli": "codex", "write": {"tests/second.sh": "exit 0\n"}, "stdout": "tests"}
     s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [first, second])
     assert s.sched.run() == "failed"
     reconcile(s.m, s.store)
     assert s.sched.run() == "failed"
-    assert "src/helper.spec.js/not_a_test.py" in (s.run_dir / "final-gate.txt").read_text()
+    assert bad_path in (s.run_dir / "final-gate.txt").read_text()
     assert s.state()["final"].get("merge") is None
