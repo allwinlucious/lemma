@@ -40,6 +40,36 @@
     "tier": "fast"
   },
   {
+    "pattern": "claude-*-opus",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
+    "pattern": "claude-*-opus-*",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
+    "pattern": "claude-*-fable",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
+    "pattern": "claude-*-fable-*",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
+    "pattern": "claude-*-haiku",
+    "family": "claude",
+    "tier": "fast"
+  },
+  {
+    "pattern": "claude-*-haiku-*",
+    "family": "claude",
+    "tier": "fast"
+  },
+  {
     "pattern": "claude-*",
     "family": "claude",
     "tier": "mid"

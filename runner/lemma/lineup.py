@@ -186,7 +186,7 @@ class _Proposer:
         for m in chosen:
             slot = {"cli": m.cli, "model": m.id, "effort": effort(m), "family": m.family,
                     "efforts": list(m.efforts)}
-            if m.cli == "agy" and not m.efforts:
+            if m.cli in ("agy", "cursor") and not m.efforts:
                 # Preserve the offered ID independently of the slot's effort metadata.
                 slot["bare_model"] = m.id
             slots.append(slot)

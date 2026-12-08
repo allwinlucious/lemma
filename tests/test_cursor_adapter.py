@@ -8,15 +8,28 @@ import pytest
 from lemma import lineup, manifest
 from lemma.adapters import get_adapter
 from lemma.config import DEFAULTS
+from lemma.families import classify, load_families
 from lemma.proc import Result
 
 
-@pytest.mark.parametrize("exit_code, expected", [(0, [["low", "max"]]), (1, [])])
+@pytest.mark.parametrize("exit_code, expected", [
+    (0, [("Grok 4.7", ["low", "max"]), ("GPT-5.3 Codex", ["high", "xhigh"])]),
+    (1, []),
+])
 def test_cursor_model_list_orders_efforts_and_rejects_failed_output(monkeypatch, exit_code, expected):
-    listing = "grok-4.7-max - Grok Max\ngrok-4.7-low - Grok Low\n"
+    listing = ("grok-4.7-max - Grok 4.7 Max\ngrok-4.7-low - Grok 4.7 Low\n"
+               "gpt-5.3-codex-xhigh - GPT-5.3 Codex Extra High\n"
+               "gpt-5.3-codex-high - GPT-5.3 Codex High\n")
     adapter = get_adapter("cursor")
     monkeypatch.setattr(adapter, "probe", Mock(return_value=Result(exit_code, listing, "", False, 0)))
-    assert [model.efforts for model in adapter.models(None)] == expected
+    assert [(model.display, model.efforts) for model in adapter.models(None)] == expected
+
+
+def test_cursor_signed_in_rejects_failed_status(monkeypatch):
+    adapter = get_adapter("cursor")
+    result = Result(1, "✓ Logged in as someone@example.invalid\n", "", False, 0)
+    monkeypatch.setattr(adapter, "probe", Mock(return_value=result))
+    assert adapter.signed_in(None) is False
 
 
 def test_cursor_bare_model_survives_lineup_and_manifest(make_manifest):
@@ -33,6 +46,28 @@ def test_cursor_bare_model_survives_lineup_and_manifest(make_manifest):
     assert all(slot["cli"] != "cursor" for slot in edits)
     slot = next(slot for slots in entry["reviewers"].values() for slot in slots
                 if slot["cli"] == "cursor")
+    assert slot["bare_model"] == slot["model"] == "composer-2.5"
+    del slot["efforts"]
     assert manifest.validate(run) == []
     argv, _ = adapter.argv("reviewer", slot, Path("/w"), "prompt", Path("/out"), 60)
     assert argv[argv.index("--model") + 1] == "composer-2.5"
+
+
+def test_cursor_manual_bare_slot_without_efforts():
+    slot = {"cli": "cursor", "model": "composer-2.5", "effort": "high", "family": "cursor"}
+    adapter = get_adapter("cursor")
+    argv, _ = adapter.argv("reviewer", slot, Path("/w"), "prompt", Path("/out"), 60)
+    assert argv[argv.index("--model") + 1] == "composer-2.5"
+
+
+@pytest.mark.parametrize("model, family, tier", [
+    ("cursor-grok-4.7", "grok", "strong"),
+    ("claude-5-opus", "claude", "strong"),
+    ("claude-5-opus-thinking", "claude", "strong"),
+    ("claude-5-fable", "claude", "strong"),
+    ("claude-5-fable-thinking", "claude", "strong"),
+    ("claude-5-haiku", "claude", "fast"),
+    ("claude-5-haiku-thinking", "claude", "fast"),
+])
+def test_cursor_family_tiers(model, family, tier):
+    assert classify(model, load_families()) == (family, tier)
