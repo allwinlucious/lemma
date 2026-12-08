@@ -33,6 +33,17 @@ def test_goldfish_env_drops_provider_switches(cli, blocked):
 
 
 @pytest.mark.parametrize("cli", ["claude", "codex", "agy"])
+def test_proxy_and_ca_reach_every_cli(cli):
+    """R12: Each CLI gets proxy and CA settings, with provider variables withheld."""
+    expected = {"HTTPS_PROXY": "http://proxy.example.invalid:8080", "no_proxy": "localhost,127.0.0.1",
+                "SSL_CERT_FILE": "/certs/ca.pem"}
+    provider = dict.fromkeys(("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "AWS_REGION",
+                              "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION",
+                              "GOOGLE_APPLICATION_CREDENTIALS"), "blocked")
+    assert goldfish_env(cli, {**expected, **provider}) == expected
+
+
+@pytest.mark.parametrize("cli", ["claude", "codex", "agy"])
 def test_proxy_with_userinfo_not_forwarded(cli):
     """R1: Forward credential-free proxy settings to each CLI."""
     names = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
