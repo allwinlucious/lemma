@@ -39,8 +39,10 @@ agy plugin install https://github.com/allwinlucious/lemma
 
 Install `cursor-agent` on your PATH and sign in. Lemma runs Cursor reviewers in Ask
 mode (read-only). Cursor edit roles (test writer, builder and fixer) use
-`--sandbox enabled`, which confines writes to the task worktree and the temp directory
-and blocks network access; Lemma never passes `--force`.
+`--sandbox enabled`, which blocks network access and writes to your home folder; Lemma never passes `--force`.
+Known limits: Cursor's sandbox still allows writes under the system temp folders, even in
+Ask mode, and reads elsewhere on disk. That is looser than Lemma's Claude and Codex setups,
+so keep Cursor in `last_resort_clis`.
 
 Grok models offered by Cursor belong to the `grok` family for independence checks.
 

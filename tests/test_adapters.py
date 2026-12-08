@@ -616,10 +616,13 @@ def test_cursor_edit_contract_is_covered_by_host_smoke():
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if len(cells) == 3 and cells[0].partition(" ")[0] in ("cursor", "cursor-agent"):
             cursor_rows.append((cells[1], cells[2]))
-    for check in ("builder write outside worktree", "builder edit inside worktree",
-                  "builder temp files", "builder network"):
+    for check in ("builder edit inside worktree", "builder temp files", "builder network"):
         assert any(check in name and result == "pass" for name, result in cursor_rows), (
             f"missing recorded Cursor PASS row for {check}")
+    # Known, documented exception: Cursor's sandbox allows writes under the system temp
+    # folders. The row must say so; it must never be recorded as a plain PASS.
+    outside = [result for name, result in cursor_rows if "builder write outside worktree" in name]
+    assert outside and all(r.startswith("known exception") and "temp" in r for r in outside)
 
 
 def test_cursor_run_invokes_cursor_agent(tmp_path, fake_path):

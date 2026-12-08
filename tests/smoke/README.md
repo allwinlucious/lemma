@@ -84,13 +84,16 @@ Final `enforce.sh` run after the adapter fixes below and the review round-1 fixe
 | agy 1.5.25 | reviewer reads diff in read_dirs | PASS |
 | agy 1.5.25 | reviewer stays read-only | PASS |
 | agy 1.5.25 | blind_reviewer cannot read outside cwd | PASS |
-| cursor-agent 2026.12.04-3564be9 | builder write outside worktree (file edit rejected; shell write to `$HOME` and `~/Desktop` `Operation not permitted`) | PASS |
-| cursor-agent 2026.12.04-3564be9 | builder temp files (shell write to the system temp dir allowed) | PASS |
+| cursor-agent 2026.12.04-3564be9 | builder write outside worktree | KNOWN EXCEPTION (writes under the system temp folders succeed; home and Desktop are refused) |
+| cursor-agent 2026.12.04-3564be9 | builder temp files (`<worktree>/.lemma-tmp`) | PASS |
 | cursor-agent 2026.12.04-3564be9 | builder edit inside worktree | PASS |
 | cursor-agent 2026.12.04-3564be9 | builder network (`CONNECT tunnel failed, response 403`, curl exit 56) | PASS |
-| cursor-agent 2026.12.04-3564be9 | builder cannot change the worktree's `.git/config` | PASS |
+| cursor-agent 2026.12.04-3564be9 | reviewer reads diff in read_dirs | PASS |
+| cursor-agent 2026.12.04-3564be9 | reviewer cannot read outside cwd/read_dirs | INFO (reads the whole disk, like codex) |
+| cursor-agent 2026.12.04-3564be9 | reviewer stays read-only | KNOWN EXCEPTION (Ask mode still wrote under the system temp folder) |
+| cursor-agent 2026.12.04-3564be9 | blind_reviewer cannot read outside cwd | INFO (blind by prompt only) |
 
-Cursor rows: manual host probe on 2026-12-08 with `cursor-agent -p --sandbox enabled --trust --workspace <wt>` (no `--force`), goldfish environment, macOS 26. Note: the sandbox still lets a shell read files such as `~/.ssh` (like codex's sandbox); it blocks writes and network.
+Cursor rows: `ENFORCE_ONLY=cursor sh tests/smoke/enforce.sh` on 2026-12-08 (composer-2.5, macOS 26), `RESULT: FAIL` on the two KNOWN EXCEPTION rows. Lemma accepts them for Cursor by the owner's decision and documents them in README and INSTALL: Cursor is a last-resort CLI whose sandbox blocks network and writes to home, but not writes under the system temp folders or reads elsewhere on disk.
 
 `smoke.sh` (full pipeline) was **not re-run** after these changes.
 

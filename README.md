@@ -10,7 +10,7 @@ Status: local mode works now. Remote mode (push, pull requests, CI as the gate) 
 
 - Python 3.9 or newer (standard library only).
 - git.
-- Supported model CLIs are Claude Code, Codex, Antigravity (agy), and Cursor (`cursor-agent`). Lemma runs Cursor reviewers in Ask mode (read-only) and Cursor writers (test writer, builder, fixer) with `--sandbox enabled`, which keeps edits and shell writes inside the worktree and the temp dir and blocks the network; Lemma never passes `--force`. List Cursor in `last_resort_clis` to place its eligible models after models from other eligible CLIs.
+- Supported model CLIs are Claude Code, Codex, Antigravity (agy), and Cursor (`cursor-agent`). Lemma runs Cursor reviewers in Ask mode (read-only) and Cursor writers (test writer, builder, fixer) with `--sandbox enabled`, which blocks the network and writes to your home folder; Lemma never passes `--force`. Known limits: Cursor's sandbox still allows writes under the system temp folders (even in Ask mode) and reads elsewhere on disk, looser than Lemma's Claude and Codex setups, so keep it in `last_resort_clis`. List Cursor in `last_resort_clis` to place its eligible models after models from other eligible CLIs.
 - At least two supported model CLIs, each signed in. Two families are enough for full independence, if both can do editing work. Antigravity (agy) 1.5.25 cannot keep edits inside the worktree, so Lemma uses it only for read-only roles (reviewers, lead questions). A Claude Code + agy setup therefore runs degraded: one family writes both tests and code, and reviewers still come from the other family.
 
 ## Install
