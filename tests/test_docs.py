@@ -140,3 +140,56 @@ def test_docs_describe_cursor_sandboxed_edits_and_last_resort():
         for example in examples:
             names = json.loads(example)
             assert names and set(names) <= set(CLIS), f"{doc} has an invalid example: {example}"
+
+
+def test_notice_credits_review_sources():
+    """R3: NOTICE credits each review source with its author/licence and says the text is original."""
+    blocks = _blocks(_read("NOTICE"))
+    expected = {
+        "superpowers": ("jesse vincent", r"\bmit\b"),
+        "ponytail": ("dietrich gebert", r"\bmit\b"),
+        "getsentry/skills": ("", r"apache[- ]2\.0"),
+        "addyosmani/agent-skills": ("", r"\bmit\b"),
+    }
+    for source, (author, licence) in expected.items():
+        assert any(source in b and author in b and re.search(licence, b) for b in blocks), \
+            f"NOTICE should credit {source} ({author or 'no author'}, {licence})"
+    text = _read("NOTICE").lower()
+    assert "original" in text and "inspired" in text, \
+        "NOTICE should say Lemma's prompt text is original and inspired by the sources"
+    assert "apache-2.0" in text
+
+
+def test_readme_says_builtin_personas_make_extra_review_skills_optional():
+    """R3: the review section names the built-in lanes and calls extra skills optional."""
+    paragraphs = [" ".join(p.split()) for p in re.split(r"\n\s*\n", _read("README.md").lower())]
+    words = ("security", "regression", "test", "robustness", "performance", "simplicity")
+    assert any(all(w in p for w in words) and "optional" in p and "skill" in p
+               for p in paragraphs), \
+        "README should say the built-in personas cover %s, so extra skills are optional" % (words,)
+
+
+def test_notice_credits_builder_sources():
+    """R7: NOTICE credits the builder, fixer and test writer sources; the text is Lemma's own."""
+    blocks = _blocks(_read("NOTICE"))
+    expected = {
+        "superpowers": ("jesse vincent", (
+            "test-driven-development", "systematic-debugging",
+            "verification-before-completion", "receiving-code-review",
+            "executing-plans", "implementer")),
+        "ponytail": ("dietrich gebert", ()),
+        "addyosmani/agent-skills": ("", (
+            "incremental-implementation", "test-driven-development",
+            "debugging-and-error-recovery", "code-simplification",
+            "source-driven-development")),
+    }
+    for source, (author, skills) in expected.items():
+        assert any(source in b and author in b and re.search(r"\bmit\b", b) for b in blocks), \
+            f"NOTICE should credit {source} ({author or 'no author'}, MIT)"
+        for skill in skills:
+            pattern = skill.replace("-", "[- ]")
+            assert any(source in b and re.search(pattern, b) for b in blocks), \
+                f"NOTICE should credit {source} {skill}"
+    assert any("builder" in b and re.search(r"original|lemma's own|own words", b)
+               for b in blocks), "NOTICE should say the builder prompt text is Lemma's own"
+    assert any(re.search(r"inspir", b) for b in blocks), "sources are credited as inspiration"
