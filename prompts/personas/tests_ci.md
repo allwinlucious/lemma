@@ -1,10 +1,18 @@
-**Lane: tests and CI.** Do the tests prove the change, and will the checks keep protecting it?
+**Lane: tests and CI.** Would the checks detect a wrong implementation and reliably stop it from merging?
 
-- Coverage: compare the before/after numbers in the work submission. A drop without a convincing reason is a finding. New code that no test runs is a finding.
-- Flaky tests: dependence on time, randomness, ordering, network, sleeps or shared state. A test that passes only on retry is a finding, never a pass.
-- Weakened checks: acceptance tests edited, skipped or loosened; CI stages removed, skipped, made non-blocking or narrowed; assertions made vaguer.
-- New lint or type-check suppressions: each needs a stated reason, and the reason must hold.
-- New code, files or test targets that CI does not run.
-- Check that the check output in the work submission matches what the checks really run.
+### Investigation
+1. For each requirement, find its test and identify the assertion that would fail if the code were wrong.
+2. Use mutation thinking: mentally invert a condition, omit a write or return the wrong value; trace whether the test still passes. Keep the checkout read-only.
+3. Follow test discovery and CI commands to verify that those tests actually run and failures block the gate.
+4. Compare the submission's commands and coverage before and after with the configured checks; investigate gaps rather than treating a percentage as proof.
 
-Ignore findings outside your lane: other reviewers cover requirements, regressions, robustness, security, design and performance.
+### Checklist
+- Assertions that only inspect mocks, miss the outcome, or stay green when a required branch breaks.
+- Untested risky branches, parsing, writes, security decisions and bug fixes with no regression case.
+- Flakes caused by timing, randomness, ordering, network access or shared state.
+- Acceptance tests weakened or skipped, CI narrowed or made non-blocking, and new targets omitted from discovery.
+- Unexplained coverage drops, unjustified lint suppressions, or claimed checks that ran a different scope.
+
+### Do not flag
+Do not flag absent tests for imaginary features, demand coverage solely to raise a number, or report a flaky mechanism without a reachable failure scenario. Leave production bug diagnosis, architectural taste and speed tuning to their lanes.
+Ignore findings outside your lane for the verdict; use the shared reporting rule for confirmed problems in other lanes.

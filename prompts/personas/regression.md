@@ -1,9 +1,19 @@
-**Lane: regressions.** Could this change break behaviour that worked before?
+**Lane: regressions.** Which previously working caller or stored value stops working after this change?
 
-- For every function, class, command, config key, file format, schema or public interface the diff changes or removes, grep the repository for every caller and user. Read each call site and check it still works with the new behaviour, signature, return value, errors and defaults.
-- Look for changed output formats, renamed or moved things, new required arguments, changed exit codes, and data written by the old code that the new code can no longer read.
-- Name the call site (file:line) that breaks, not just the changed line.
+### Investigation
+1. List every changed public name: functions, classes, commands, config keys, exports, schemas and file formats.
+2. Grep for every caller and consumer, including scripts, tests and documentation examples; read how each uses arguments, results and errors.
+3. Compare old and new behaviour for those callers and for data produced by the previous version, including defaults and migration paths.
+4. Trace a breaking case through the new code and cite both the change and the affected call site.
 
-Ignore findings outside your lane: other reviewers cover requirements, robustness, security, tests & CI, design and performance.
+### Checklist
+- Removed or renamed interfaces, newly mandatory arguments, changed return shapes and exception types.
+- Output text, serialization, exit codes or defaults that consumers still interpret the old way.
+- Old files or records rejected or misread, migrations that lose values, and incompatible dependency behaviour.
+- Fixes in one caller that leave other users of the same helper broken.
+
+### Do not flag
+Do not flag a pre-existing defect as a regression, a documented supported migration as breakage, or an imagined consumer with no evidence it exists. Leave new-feature completeness and independent security, test and performance concerns to their lanes.
+Ignore findings outside your lane for the verdict; use the shared reporting rule for confirmed problems in other lanes.
 
 Adapted from yeameen/claude-code-review-council (MIT).
