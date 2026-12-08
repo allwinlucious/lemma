@@ -17,6 +17,8 @@ An eligible pin wins among models that keep the family rules. For an unpinned re
 
 Panel size follows risk: trivial gets 1 reviewer (requirements & logic); routine 2 (requirements & logic, tests & CI); high 5 (requirements & logic, regression, robustness (blind), security, tests & CI). A task marked performance-sensitive also gets a performance reviewer.
 
+Code, blind and plan reviewers (including fallbacks) exclude the lead's CLI, reserved for the orchestrator; set `"lead_reviews": true` in config to opt in (default false). Lead goldfish are unchanged.
+
 A slot whose CLI cannot enforce its role's permissions is unavailable. Read-only roles may read their cwd plus the directory holding the diff; the blind reviewer gets only its own directory with the diff copy. Codex's read-only sandbox can read the whole disk (it blocks writes and network), so a blind codex reviewer is blind by its prompt only. agy goldfish run with the user's own agy configuration (settings, MCP servers, plugins): agy 1.5.25 has no flag to ignore it.
 
 Claude Code edit roles can also write to Claude's own per-user temporary directory through Bash.

@@ -244,6 +244,9 @@ def test_cli_lineup_completes_draft(make_manifest, repo, tmp_path, monkeypatch, 
 def test_cli_lineup_single_family_is_degraded(make_manifest, repo, tmp_path, monkeypatch,
                                               capsys, fake_quota_clis):
     _fresh_cache(tmp_path, monkeypatch, {"claude-opus-5.5": {"coding": 80.0}})
+    config_path = tmp_path / "xdg-config" / "lemma" / "config.json"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(json.dumps({"lead_reviews": True}))
     draft = make_manifest(repo=str(repo))
     del draft["lineup"]
     del draft["tasks"][0]["panel"]
@@ -319,6 +322,9 @@ def test_cli_quota_subcommand_json(fake_quota_clis):
 
 def _quota_lineup_args(make_manifest, repo, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    config_path = tmp_path / "xdg-config" / "lemma" / "config.json"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(json.dumps({"lead_reviews": True}))
     monkeypatch.setattr("lemma.scores.load_scores", lambda **kwargs: {
         "release": "20261206", "origin": "cache",
         "models": {name: {"long_agentic": score, "coding": score, "reasoning": score}

@@ -61,19 +61,23 @@ def test_effort_follows_risk_and_reviewers_one_step_up():
              model("gemini-4-neon", "agy", "gemini", efforts=["medium", "high"])]
     for risk, b, rev_claude in (("trivial", "low", "medium"), ("routine", "medium", "high"),
                                 ("high", "high", "xhigh")):
-        r = lineup.propose([task(risk=risk)], LEAD, avail, SCORES, cfg(), yes)
+        r = lineup.propose([task(risk=risk)], LEAD, avail, SCORES,
+                           cfg(lead_reviews=True), yes)
         e = r["lineup"]["T1"]
         assert e["builder"][0]["effort"] == b
         assert e["reviewers"]["requirements_logic"][0]["effort"] == rev_claude
     # gemini supports no step above high: keeps its clamped effort
-    r = lineup.propose([task(risk="high")], LEAD, avail[::2], SCORES, cfg(), yes)
+    r = lineup.propose([task(risk="high")], LEAD, avail[::2], SCORES,
+                       cfg(lead_reviews=True), yes)
     assert r["lineup"]["T1"]["reviewers"]["requirements_logic"][0]["effort"] == "high"
     # trivial wants low; gemini has no low: nearest higher (and one step up from builder's low)
-    r = lineup.propose([task(risk="trivial")], LEAD, avail[::2], SCORES, cfg(), yes)
+    r = lineup.propose([task(risk="trivial")], LEAD, avail[::2], SCORES,
+                       cfg(lead_reviews=True), yes)
     assert r["lineup"]["T1"]["test_writer"][0]["effort"] == "medium"
     # config overrides the risk effort
     r = lineup.propose([task(risk="routine")], LEAD, avail, SCORES,
-                       cfg(efforts={"trivial": "low", "routine": "high", "high": "high"}), yes)
+                       cfg(lead_reviews=True,
+                           efforts={"trivial": "low", "routine": "high", "high": "high"}), yes)
     assert r["lineup"]["T1"]["builder"][0]["effort"] == "high"
 
 
@@ -87,13 +91,14 @@ def test_ties_balance_across_clis(quota):
              model("claude-opus-5-5", "claude", "claude"),
              model("claude-opus-5-5", "agy", "claude")]
     kwargs = {} if quota is None else {"quota": quota}
-    r = lineup.propose([task()], LEAD, avail, SCORES, cfg(), yes, **kwargs)
+    r = lineup.propose([task()], LEAD, avail, SCORES, cfg(lead_reviews=True), yes, **kwargs)
     e = r["lineup"]["T1"]
     clis = [e["test_writer"][0]["cli"], e["reviewers"]["requirements_logic"][0]["cli"],
             e["reviewers"]["tests_ci"][0]["cli"]]
     assert clis == ["agy", "claude", "agy"]
     # the same inputs in another order give the same lineup
-    assert lineup.propose([task()], LEAD, avail[::-1], SCORES, cfg(), yes, **kwargs) == r
+    assert lineup.propose([task()], LEAD, avail[::-1], SCORES,
+                          cfg(lead_reviews=True), yes, **kwargs) == r
 
 
 def test_fallbacks_keep_independence():
@@ -127,7 +132,7 @@ def test_unscored_model_uses_pattern_tier_and_is_flagged():
 def test_single_family_is_degraded_and_flagged():
     avail = [model("claude-opus-5-5", "claude", "claude"),
              model("claude-sonnet-5", "claude", "claude", "mid")]
-    r = lineup.propose([task()], LEAD, avail, SCORES, cfg(), yes)
+    r = lineup.propose([task()], LEAD, avail, SCORES, cfg(lead_reviews=True), yes)
     assert r["degraded"] is True
     assert "one family does all writing (tests and code)" in r["notes"]
     assert r["lineup"]["T1"]["test_writer"][0]["family"] == "claude"
@@ -185,25 +190,32 @@ def _manifest(make_manifest, r, tasks):
 
 def test_result_validates_as_manifest(make_manifest):
     tasks = [task("T1", "high"), task("T2", "trivial", performance=True)]
-    r = lineup.propose(tasks, LEAD, AVAIL, SCORES, cfg(), yes)
+    r = lineup.propose(tasks, LEAD, AVAIL, SCORES, cfg(lead_reviews=True), yes)
     assert manifest.validate(_manifest(make_manifest, r, tasks)) == []
     solo = [model("claude-opus-5-5", "claude", "claude")]
-    r = lineup.propose(tasks, LEAD, solo, SCORES, cfg(), yes)
+    r = lineup.propose(tasks, LEAD, solo, SCORES, cfg(lead_reviews=True), yes)
     assert manifest.validate(_manifest(make_manifest, r, tasks)) == []
 
 
 def test_reviewers_spread_across_families():
     r = lineup.propose([task(risk="high")], LEAD, AVAIL, SCORES, cfg(), yes)
     fams = {v[0]["family"] for v in r["lineup"]["T1"]["reviewers"].values()}
+    assert fams == {"gemini"}
+
+    avail = [AVAIL[0], AVAIL[3], model("claude-opus-5-5", "agy", "claude")]
+    r = lineup.propose([task(risk="high")], LEAD, avail, SCORES, cfg(), yes)
+    fams = {v[0]["family"] for v in r["lineup"]["T1"]["reviewers"].values()}
     assert fams == {"claude", "gemini"}
+
     two = [m for m in AVAIL if m.family != "gemini"]
-    r = lineup.propose([task(risk="high")], LEAD, two, SCORES, cfg(), yes)
-    assert {s["family"] for v in r["lineup"]["T1"]["reviewers"].values() for s in v} == {"claude"}
+    with pytest.raises(lineup.LineupError, match="requirements_logic.*orchestrator"):
+        lineup.propose([task(risk="high")], LEAD, two, SCORES, cfg(), yes)
 
 
 def test_banned_models_and_families_are_noted():
     r = lineup.propose([task()], LEAD, AVAIL, SCORES,
-                       cfg(ban_models=["gpt-6.2-sol"], ban_families=["gemini"]), yes)
+                       cfg(lead_reviews=True, ban_models=["gpt-6.2-sol"],
+                           ban_families=["gemini"]), yes)
     assert any("gpt-6.2-sol" in n and "banned" in n for n in r["notes"])
     assert any("gemini-4-neon" in n and "banned" in n for n in r["notes"])
 
@@ -251,7 +263,8 @@ def test_same_model_prefers_cli_with_more_quota(claude_left, agy_left, preferred
     agy_id = "claude-opus-5-5" if scored else "claude-opus-5.5"
     avail = [AVAIL[0], AVAIL[2], model(agy_id, "agy", "claude")]
     scores = SCORES if scored else {"models": {"gpt-6.2-astra": row(90)}}
-    result = lineup.propose([task()], LEAD, avail, scores, cfg(), _real_can_enforce,
+    result = lineup.propose([task()], LEAD, avail, scores, cfg(lead_reviews=True),
+                            _real_can_enforce,
                             quota=_review_quota(claude_left, agy_left))
     reviewer = result["lineup"]["T1"]["reviewers"]["requirements_logic"][0]
     assert reviewer["cli"] == preferred
@@ -262,7 +275,8 @@ def test_same_model_prefers_cli_with_more_quota(claude_left, agy_left, preferred
 def test_unknown_quota_counts_as_half(agy_left, preferred):
     # R13: known quota just below and above 50% brackets an unknown reading.
     avail = [AVAIL[0], AVAIL[2], model("claude-opus-5-5", "agy", "claude")]
-    result = lineup.propose([task()], LEAD, avail, SCORES, cfg(), _real_can_enforce,
+    result = lineup.propose([task()], LEAD, avail, SCORES, cfg(lead_reviews=True),
+                            _real_can_enforce,
                             quota=_review_quota(None, agy_left))
     assert result["lineup"]["T1"]["reviewers"]["requirements_logic"][0]["cli"] == preferred
 
@@ -271,7 +285,8 @@ def test_quota_does_not_override_score():
     # R13: LiveBench score ranks distinct models ahead of available quota.
     avail = [AVAIL[0], AVAIL[2], model("claude-sonnet-5-5", "agy", "claude")]
     scores = {"models": {**SCORES["models"], "claude-sonnet-5.5": row(79)}}
-    result = lineup.propose([task()], LEAD, avail, scores, cfg(), _real_can_enforce,
+    result = lineup.propose([task()], LEAD, avail, scores, cfg(lead_reviews=True),
+                            _real_can_enforce,
                             quota=_review_quota(1, 100))
     reviewer = result["lineup"]["T1"]["reviewers"]["requirements_logic"][0]
     assert (reviewer["cli"], reviewer["model"]) == ("claude", "claude-opus-5-5")
@@ -285,6 +300,88 @@ GROK_SCORES = {"models": {**SCORES["models"], "grok-5": row(95)}}
 
 def _ids(slots):
     return [(s["cli"], s["model"]) for s in slots]
+
+
+@pytest.mark.parametrize("extra_cursor", [False, True], ids=["one-cursor", "two-cursors"])
+def test_last_resort_appended_after_cap(extra_cursor):
+    # R1: keep the full regular budget, then exactly the highest-ranked last resort.
+    regular = [model("review-%s" % i, "agy", "gemini") for i in range(4)]
+    scores = {"models": {**GROK_SCORES["models"],
+                         **{m.id: row(80 - i) for i, m in enumerate(regular)}}}
+    avail = [AVAIL[0], *regular, GROK]
+    if extra_cursor:
+        avail.append(model("cursor-alternative", "cursor", "grok", "mid"))
+    result = lineup.propose([task()], LEAD, avail, scores, cfg(last_resort_clis=["cursor"]), yes)
+    slots = result["lineup"]["T1"]["reviewers"]["requirements_logic"]
+    assert _ids(slots) == [(m.cli, m.id) for m in regular[:1 + lineup.FALLBACKS]] + [
+        (GROK.cli, GROK.id)]
+
+
+def test_last_resort_respects_family_rules():
+    # R1: builder fallbacks share the primary's family, reviewers stay independent.
+    cursor_author = model("cursor-author", "cursor", "gpt")
+    avail = [AVAIL[0], AVAIL[3], cursor_author, GROK]
+    result = lineup.propose([task()], LEAD, avail, GROK_SCORES, cfg(last_resort_clis=["cursor"]), yes)
+    entry = result["lineup"]["T1"]
+    assert _ids(entry["builder"]) == [(AVAIL[0].cli, AVAIL[0].id), ("cursor", cursor_author.id)]
+    for slots in entry["reviewers"].values():
+        assert _ids(slots) == [(AVAIL[3].cli, AVAIL[3].id), ("cursor", GROK.id)]
+
+
+def test_only_last_resort_unchanged():
+    # R1: preserve the ranked primary and fallbacks when every eligible reviewer is on Cursor.
+    alternatives = [model("cursor-%s" % i, "cursor", "grok") for i in range(4)]
+    scores = {"models": {**SCORES["models"],
+                         **{m.id: row(80 - i) for i, m in enumerate(alternatives)}}}
+    result = lineup.propose([task()], LEAD, [AVAIL[0], *alternatives], scores,
+                            cfg(last_resort_clis=["cursor"]), yes)
+    slots = result["lineup"]["T1"]["reviewers"]["requirements_logic"]
+    assert _ids(slots) == [(m.cli, m.id) for m in alternatives[:1 + lineup.FALLBACKS]]
+    assert "cursor used as last resort for reviewer" in result["notes"]
+
+
+def test_only_last_resort_still_spreads_reviewer_primaries():
+    cursor_gemini = model("cursor-gemini", "cursor", "gemini")
+    cursor_claude = model("cursor-claude", "cursor", "claude")
+    scores = {"models": {**SCORES["models"],
+                         cursor_gemini.id: row(90), cursor_claude.id: row(40)}}
+    result = lineup.propose(
+        [task()], LEAD, [AVAIL[0], cursor_gemini, cursor_claude], scores,
+        cfg(last_resort_clis=["cursor"]), yes)
+
+    reviewers = result["lineup"]["T1"]["reviewers"]
+    assert [reviewers[persona][0]["model"]
+            for persona in ("requirements_logic", "tests_ci")] == [
+                cursor_gemini.id, cursor_claude.id]
+
+
+def test_reviewers_never_on_lead_cli():
+    # R2: these regular and blind reviewer lists also supply the ranked plan review candidates.
+    # A Claude-family model hosted by agy remains eligible.
+    agy = model("claude-opus-5-5", "agy", "claude")
+    avail = [AVAIL[0], AVAIL[2], agy, GROK]
+    result = lineup.propose([task(risk="high")], LEAD, avail, GROK_SCORES,
+                            cfg(last_resort_clis=["cursor"]), _real_can_enforce)
+    entry = result["lineup"]["T1"]
+    assert entry["builder"][0]["cli"] == "codex"
+    for persona, slots in entry["reviewers"].items():
+        assert _ids(slots) == [(agy.cli, agy.id), (GROK.cli, GROK.id)], persona
+
+
+def test_no_reviewer_without_lead_cli_raises():
+    # R2: the only independent reviewer is on the orchestrator's CLI.
+    with pytest.raises(lineup.LineupError) as error:
+        lineup.propose([task()], LEAD, [AVAIL[0], AVAIL[2]], SCORES, cfg(), yes)
+    message = str(error.value).lower()
+    assert "requirements_logic" in message and "orchestrator" in message
+
+
+def test_lead_reviews_opt_in():
+    # R2: the explicit opt-in permits lead CLI review for every persona, including blind.
+    result = lineup.propose([task(risk="high")], LEAD, [AVAIL[0], AVAIL[2]], SCORES,
+                            cfg(lead_reviews=True), yes)
+    for slots in result["lineup"]["T1"]["reviewers"].values():
+        assert _ids(slots) == [(AVAIL[2].cli, AVAIL[2].id)]
 
 
 def test_last_resort_cli_never_first_when_alternative():
@@ -326,13 +423,14 @@ def test_last_resort_slots_follow_all_others_in_every_role(pin):
 
 
 def test_last_resort_not_first_when_alternative_is_builder_family():
-    # R3: in a degraded run the builder's own family is still an allowed reviewer slot, so
-    # preferring another family must not put the last-resort CLI first.
-    r = lineup.propose([task()], LEAD, [AVAIL[2], GROK], GROK_SCORES,
+    # R3: a regular builder-family reviewer still precedes a higher-scored last resort.
+    agy_author = model("claude-opus-5-5", "agy", "claude")
+    r = lineup.propose([task()], LEAD, [AVAIL[2], agy_author, GROK], GROK_SCORES,
                        cfg(last_resort_clis=["cursor"]), _real_can_enforce)
     assert r["degraded"] is True
     for slots in r["lineup"]["T1"]["reviewers"].values():
-        assert _ids(slots) == [("claude", "claude-opus-5-5"), ("cursor", "grok-5")]
+        assert _ids(slots) == [("agy", "claude-opus-5-5"), ("cursor", "grok-5")]
+    assert "cursor used as last resort for reviewer" not in r["notes"]
 
 
 def test_last_resort_used_with_note_when_only_option():
@@ -353,10 +451,13 @@ def test_last_resort_used_with_note_when_only_option():
 
 
 def test_quota_ordering_keeps_last_resort_last():
-    # R3, plan-2 R13: far more quota left does not move a last-resort slot ahead.
+    # R2: last-resort placement overrides quota ordering for otherwise tied reviewers.
+    lead = {"cli": "codex", "model": "gpt-6.2-astra", "effort": "high", "family": "gpt"}
     avail = [AVAIL[0], AVAIL[2], model("claude-opus-5-5", "agy", "claude")]
-    r = lineup.propose([task(risk="high")], LEAD, avail, SCORES,
+    r = lineup.propose([task(risk="high")], lead, avail, SCORES,
                        cfg(last_resort_clis=["agy"]), _real_can_enforce,
                        quota=_review_quota(1, 100))
     for slots in r["lineup"]["T1"]["reviewers"].values():
-        assert _ids(slots) == [("claude", "claude-opus-5-5"), ("agy", "claude-opus-5-5")]
+        assert _ids(slots) == [
+            ("claude", "claude-opus-5-5"), ("agy", "claude-opus-5-5")]
+    assert "agy used as last resort for reviewer" not in r["notes"]

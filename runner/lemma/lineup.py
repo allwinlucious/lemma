@@ -62,10 +62,11 @@ def step_up_effort(builder_effort: str, target: str, efforts: List[str]) -> str:
 
 
 class _Proposer:
-    def __init__(self, available, scores, config, can_enforce, quota):
+    def __init__(self, available, scores, config, can_enforce, quota, lead_cli):
         self.scores = scores
         self.config = config
         self.can_enforce = can_enforce
+        self.lead_cli = lead_cli
         self.notes: List[str] = []
         self.load: Dict[str, int] = {}
         self._score_cache: Dict[tuple, float] = {}
@@ -147,17 +148,28 @@ class _Proposer:
     def pick(self, role: str, ok: Callable[[ModelInfo], bool], effort: Callable[[ModelInfo], str],
              label: str, same_family: bool = False, spread: Optional[set] = None,
              avoid: Optional[str] = None) -> List[dict]:
-        """Primary + up to FALLBACKS slots for role; every slot passes ok. same_family keeps
-        the fallbacks in the primary's family (builder: reviewers stay independent of it).
+        """Primary + up to FALLBACKS slots, plus an eligible last resort; every slot passes ok.
+        same_family keeps fallbacks in the primary's family (so reviewers stay independent).
         spread: families already used by earlier primaries of this panel; the primary
         (unless pinned) prefers a family not in it. Fallbacks keep the score order.
         avoid: when degraded (ok accepts every family), slots of this family go last."""
         cands = [m for m in self.models if self.can_enforce(m.cli, role)]
+        if (self.lead_cli and role in ("reviewer", "blind_reviewer", "plan_reviewer")
+                and not self.config.get("lead_reviews", False)):
+            lead_cands = [m for m in cands if m.cli == self.lead_cli]
+            cands = [m for m in cands if m.cli != self.lead_cli]
+            if any(ok(m) for m in lead_cands) and not any(ok(m) for m in cands):
+                raise LineupError("%s: no eligible model for the %s role; the lead's CLI (%s) "
+                                  "is reserved for the orchestrator"
+                                  % (label, role, self.lead_cli), self.notes)
         if not cands:
             raise LineupError("%s: no available model's CLI can enforce the %s role"
                               % (label, role), self.notes)
-        cands.sort(key=lambda m: (-self.score(m, role), -self.left(m), self.load.get(m.cli, 0),
-                                  m.cli, m.id))
+
+        def rank(m):
+            return (-self.score(m, role), -self.left(m), self.load.get(m.cli, 0), m.cli, m.id)
+
+        cands.sort(key=rank)
         pinned = []
         for pid in (self.config.get("pin") or {}).get(role, []):
             hits = [m for m in cands if pid in (m.id, m.base)]
@@ -178,14 +190,19 @@ class _Proposer:
             fresh = [m for m in chosen if m.family not in spread]
             if fresh:
                 preferred = min(fresh, key=lambda m: m.cli in self.last_resort_clis)
-                chosen.remove(preferred)
-                chosen.insert(0, preferred)
+                if (preferred.cli not in self.last_resort_clis
+                        or all(m.cli in self.last_resort_clis for m in chosen)):
+                    chosen.remove(preferred)
+                    chosen.insert(0, preferred)
         if self.degraded and avoid is not None:
             chosen.sort(key=lambda m: m.family == avoid)  # stable: score order otherwise
         chosen.sort(key=lambda m: m.cli in self.last_resort_clis)
         if same_family and not self.degraded:
             chosen = [m for m in chosen if m.family == chosen[0].family]
-        chosen = chosen[:1 + FALLBACKS]
+        regular = [m for m in chosen if m.cli not in self.last_resort_clis]
+        last_resort = [m for m in chosen if m.cli in self.last_resort_clis]
+        chosen = (regular[:1 + FALLBACKS] + last_resort[:1] if regular
+                  else chosen[:1 + FALLBACKS])
         if chosen[0].cli in self.last_resort_clis:
             self.note("%s used as last resort for %s" % (chosen[0].cli, role))
         self.load[chosen[0].cli] = self.load.get(chosen[0].cli, 0) + 1
@@ -210,7 +227,7 @@ class _Proposer:
 def propose(tasks: List[dict], lead: dict, available: List[ModelInfo], scores: dict,
             config: dict, can_enforce: Callable[[str, str], bool],
             quota: Optional[dict] = None) -> dict:
-    p = _Proposer(available, scores, config, can_enforce, quota)
+    p = _Proposer(available, scores, config, can_enforce, quota, lead.get("cli"))
     if not p.models:
         raise LineupError("no usable model available", p.notes)
     efforts = config["efforts"]

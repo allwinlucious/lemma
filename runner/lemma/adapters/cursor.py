@@ -2,6 +2,7 @@ from __future__ import annotations
 
 # cursor-agent --help (2026.12.04-3564be9) identifies --mode ask as its read-only mode.
 import re
+from pathlib import Path
 
 from lemma.adapters.agy import BIG_PROMPT
 from lemma.adapters.base import Adapter
@@ -29,10 +30,10 @@ class CursorAdapter(Adapter):
 
     def argv(self, role, slot, cwd, prompt, out_file, timeout_s, read_dirs=()):
         argv = [self.binary, "-p", "--output-format", "text", "--model", self.model_id(slot),
-                "--mode", "ask", "--trust", "--workspace", str(cwd)]
+                "--mode", "ask", "--trust", "--workspace", str(Path(cwd).resolve())]
         if role != "blind_reviewer":
             for directory in read_dirs:
-                argv.extend(["--add-dir", str(directory)])
+                argv.extend(["--add-dir", str(Path(directory).resolve())])
         # Without a positional prompt, Cursor reads stdin, avoiding the OS argv limit.
         if len(prompt.encode("utf-8")) > BIG_PROMPT:
             return argv, prompt

@@ -19,6 +19,7 @@ PIN_ROLES = ("builder", "test_writer", "reviewer", "blind_reviewer")
 DEFAULTS = {
     "merge": "auto",
     "ponytail": True,
+    "lead_reviews": False,
     "limits": dict(DEFAULT_LIMITS),
     "efforts": {"trivial": "low", "routine": "medium", "high": "high"},
     "pin": {},
@@ -54,11 +55,11 @@ def _validate(raw: dict, src: str, problems: list) -> dict:
                 out[key] = val
             else:
                 problems.append("%s: merge must be auto or manual" % src)
-        elif key == "ponytail":
+        elif key in ("ponytail", "lead_reviews"):
             if isinstance(val, bool):
                 out[key] = val
             else:
-                problems.append("%s: ponytail must be true or false" % src)
+                problems.append("%s: %s must be true or false" % (src, key))
         elif key == "score_max_age_days":
             if _is_int(val) and val >= 1:
                 out[key] = val

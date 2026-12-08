@@ -79,6 +79,22 @@ def test_pins_for_roles_lineup_never_reads_are_rejected(tmp_path):
         assert "pin role %r" % role in text
 
 
+def test_lead_reviews_must_be_bool(tmp_path):
+    # R2: opt in only with a JSON boolean.
+    user = tmp_path / "u.json"
+    cfg, problems = config.load_config(None, user)
+    assert problems == [] and cfg.get("lead_reviews") is False
+    for value in (True, False):
+        w(user, {"lead_reviews": value})
+        cfg, problems = config.load_config(None, user)
+        assert problems == [] and cfg["lead_reviews"] is value
+    for invalid in ("true", 1, None):
+        w(user, {"lead_reviews": invalid})
+        cfg, problems = config.load_config(None, user)
+        assert any("lead_reviews" in p for p in problems)
+        assert cfg["lead_reviews"] is False
+
+
 def test_last_resort_unknown_cli_is_problem(tmp_path):
     # R3: default [], every known CLI name is accepted, unknown names are config problems.
     repo = tmp_path / "repo"
