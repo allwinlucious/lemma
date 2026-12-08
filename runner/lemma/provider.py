@@ -122,8 +122,8 @@ class Provider(ABC):
         return result.stdout
 
     @cached_property
-    def _target(self):
-        return _remote_target(self._command("git", "remote", "get-url", "--", self.remote).strip())
+    def _remote_url(self):
+        return self._command("git", "remote", "get-url", "--", self.remote).strip()
 
     def _branch_ref(self, branch):
         ref = f"refs/heads/{branch}"
@@ -196,13 +196,26 @@ class Provider(ABC):
 class _GitHub(Provider):
     _fields = "number,url,headRefOid,state"
 
+    @cached_property
+    def _github_target(self):
+        url = self._remote_url
+        # Git treats a colon before the first slash as a remote transport.
+        if ((url and ":" not in url.split("/", 1)[0])
+                or re.fullmatch(r"file://(?:localhost)?/[^?#]+", url, re.IGNORECASE)):
+            return "", ""
+        host, path = _remote_target(url)
+        if (not host or not re.fullmatch(r"[\w.-]+/[\w.-]+", path, re.ASCII)
+                or re.match(r"(?:file:|(?:https?|ssh|git):(?!//))", url, re.IGNORECASE)):
+            raise ProviderError("GitHub remote must identify a repository")
+        return host, path
+
     def _gh_args(self, *args):
-        host, path = self._target
-        return ("gh", *args, "--repo", f"{host}/{path}") if host and path else ("gh", *args)
+        host, path = self._github_target
+        return ("gh", *args, "--repo", f"{host}/{path}") if host else ("gh", *args)
 
     def _api(self, endpoint="", *args, body=None):
-        host, path = self._target
-        slug = path if host and path else "{owner}/{repo}"
+        host, path = self._github_target
+        slug = path if host else "{owner}/{repo}"
         flags = ("--hostname", host) if host else ()
         if body is not None:
             args = (*args, "--input", "-")
@@ -219,8 +232,8 @@ class _GitHub(Provider):
                     state=state, merged=state == "merged")
 
     def _find_open(self, head):
-        host, path = self._target
-        if host and path:
+        host, path = self._github_target
+        if host:
             query = urlencode({"head": f"{path.split('/')[0]}:{head}", "state": "open"})
             rows = _json(self._api(f"/pulls?{query}"))
             return self._view(rows[0]["number"]) if rows else None
@@ -235,10 +248,16 @@ class _GitHub(Provider):
         return self._view(url)
 
     def _merge(self, number, row, expected_head, message):
-        if self._target[0]:
+        if self._github_target[0]:
             base = quote(row["baseRefName"], safe="")
-            if any(rule["type"] == "merge_queue"
-                   for rule in self._api_rows(f"/rules/branches/{base}")):
+            try:
+                queued = any(rule["type"] == "merge_queue"
+                             for rule in self._api_rows(f"/rules/branches/{base}"))
+            except ProviderError as exc:
+                if "upgrade to github pro or make this repository public" not in str(exc).lower():
+                    raise
+                queued = False
+            if queued:
                 raise ProviderError("base branch requires a merge queue")
         subject, _, body = message.partition("\n")
         body = body.lstrip("\n")
@@ -344,7 +363,7 @@ class _GitHub(Provider):
 class _GitLab(Provider):
     @cached_property
     def _lab_target(self):
-        host, path = self._target
+        host, path = _remote_target(self._remote_url)
         if not host or not path:
             raise ProviderError("GitLab remote must identify a project")
         return host, path
@@ -454,8 +473,10 @@ class _GitLab(Provider):
         if not pipeline:
             return "none", ""
         state = pipeline["status"]
-        if state in {"success", "skipped"}:
+        if state == "success":
             return "green", ""
+        if state == "skipped":
+            return "none", "GitLab pipeline was skipped"
         if state == "manual":
             return "red", "GitLab pipeline is blocked waiting for a manual job"
         if state not in {"failed", "canceled"}:
@@ -463,7 +484,13 @@ class _GitLab(Provider):
         project = pipeline.get("project_id")
         jobs = self._api(f"/pipelines/{pipeline['id']}/jobs?scope%5B%5D=failed",
                          project=project, paginate=True)
-        logs = [self._api(f"/jobs/{job['id']}/trace", project=project, raw=True) for job in jobs]
+        logs = []
+        for job in jobs:
+            try:
+                logs.append(self._api(f"/jobs/{job['id']}/trace", project=project, raw=True))
+            except ProviderError:
+                name = job.get("name") or "GitLab job"
+                logs.append(f"{name} (job {job['id']}): trace unavailable")
         return "red", "\n".join(filter(None, logs)) or f"GitLab pipeline {pipeline['id']} {state}"
 
     def _pipeline(self, sha, ref=None, project=None):

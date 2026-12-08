@@ -56,8 +56,9 @@ def gitlab(repo, *steps, before_remote=()):
 
 
 def mr(**overrides):
-    return dict(iid=7, web_url=f"{PROJECT}/-/merge_requests/7", sha=HEAD,
-                state="opened", source_branch="task", source_project_id=42, **overrides)
+    row = dict(iid=7, web_url=f"{PROJECT}/-/merge_requests/7", sha=HEAD,
+               state="opened", source_branch="task", source_project_id=42)
+    return {**row, **overrides}
 
 
 @pytest.mark.parametrize("already_exists", [False, True])
@@ -126,6 +127,61 @@ def test_gitlab_ci_reads_merged_results_pipeline(tmp_path, state, expected):
     sup.assert_finished()
 
 
+def test_gitlab_ci_keeps_red_when_a_job_trace_is_unavailable(tmp_path):
+    pipeline = {"id": 17, "project_id": 42, "sha": HEAD, "status": "failed"}
+    remote, sup = gitlab(
+        tmp_path, lab("mr", "view", "7", "--output", "json", data=mr(head_pipeline=pipeline)),
+        api("42/pipelines/17/jobs?scope%5B%5D=failed", *PAGINATE,
+            stdout='{"id": 101, "name": "lint"}\n{"id": 102, "name": "unit"}\n'),
+        api("42/jobs/101/trace", code=1, stderr="glab: 404 Not Found (HTTP 404)"),
+        api("42/jobs/102/trace", stdout="unit failed"),
+    )
+    assert remote.ci(7) == ("red", "lint (job 101): trace unavailable\nunit failed")
+    sup.assert_finished()
+
+
+@pytest.mark.parametrize("lookup_error", ["", "500 Internal Server Error"])
+def test_gitlab_ci_requires_a_merge_commit_for_a_different_sha(tmp_path, lookup_error):
+    pipeline = {"id": 17, "project_id": 43, "sha": MERGE, "status": "success"}
+    steps = [
+        lab("mr", "view", "7", "--output", "json", data=mr(head_pipeline=pipeline)),
+        api(f"43/repository/commits/{MERGE}", data={"parent_ids": [HEAD]},
+            code=int(bool(lookup_error)), stderr=lookup_error),
+    ]
+    if not lookup_error:
+        steps.append(api(f"{LAB_SLUG}/merge_requests/7/pipelines", *PAGINATE))
+    remote, sup = gitlab(tmp_path, *steps)
+    if lookup_error:
+        with pytest.raises(ProviderError, match=lookup_error):
+            remote.ci(7)
+    else:
+        assert remote.ci(7) == (
+            "pending", "GitLab pipeline could not be matched to the current MR head",
+        )
+    sup.assert_finished()
+
+
+@pytest.mark.parametrize("listed_pipeline", [False, True])
+def test_gitlab_ci_reads_mr_pipelines_when_head_pipeline_is_absent(tmp_path, listed_pipeline):
+    pipeline = {"id": 17, "project_id": 42, "sha": HEAD, "status": "success"}
+    remote, sup = gitlab(
+        tmp_path, lab("mr", "view", "7", "--output", "json", data=mr(source_project_id=None)),
+        api(f"{LAB_SLUG}/merge_requests/7/pipelines", *PAGINATE,
+            stdout=json.dumps(pipeline) if listed_pipeline else ""),
+    )
+    assert remote.ci(7) == ("green" if listed_pipeline else "none", "")
+    sup.assert_finished()
+
+
+def test_gitlab_ci_for_missing_remote_branch(tmp_path):
+    sup = ScriptedSupervisor(tmp_path, (
+        step("git", "check-ref-format", "refs/heads/task"),
+        step("git", "ls-remote", "--heads", "--", "publish", "refs/heads/task"),
+    ))
+    assert get("gitlab", tmp_path, "publish", sup).ci("task") == ("none", "")
+    sup.assert_finished()
+
+
 @pytest.mark.parametrize("found", [False, True])
 def test_gitlab_ci_checks_mr_pipelines_when_head_pipeline_is_stale(tmp_path, found):
     stale = {"id": 17, "project_id": 43, "sha": MERGE, "status": "success"}
@@ -149,7 +205,7 @@ def test_gitlab_ci_checks_mr_pipelines_when_head_pipeline_is_stale(tmp_path, fou
 
 @pytest.mark.parametrize(("state", "expected"), [
     ("success", ("green", "")),
-    ("skipped", ("green", "")),
+    ("skipped", ("none", "GitLab pipeline was skipped")),
     ("manual", ("red", "GitLab pipeline is blocked waiting for a manual job")),
     ("canceled", ("red", "GitLab pipeline 17 canceled")),
 ])
@@ -203,13 +259,14 @@ def test_gitlab_requires_pipeline_success_project_wide(tmp_path, allowed):
     sup.assert_finished()
 
 
-@pytest.mark.parametrize(("level", "expected"), [
-    (20, {"push": False, "admin": False}),
-    (30, {"push": True, "admin": False}),
-    (40, {"push": True, "admin": True}),
+@pytest.mark.parametrize(("group", "direct", "expected"), [
+    (20, None, {"push": False, "admin": False}),
+    (30, None, {"push": True, "admin": False}),
+    (40, None, {"push": True, "admin": True}),
+    (20, {"access_level": 40}, {"push": True, "admin": True}),
 ])
-def test_gitlab_permissions_consider_inherited_access(tmp_path, level, expected):
-    project = {"permissions": {"group_access": {"access_level": level}, "project_access": None}}
+def test_gitlab_permissions_consider_direct_and_inherited_access(tmp_path, group, direct, expected):
+    project = {"permissions": {"group_access": {"access_level": group}, "project_access": direct}}
     remote, sup = gitlab(tmp_path, api("group%2Fsubgroup%2Fproject", data=project))
     assert remote.permissions() == expected
     sup.assert_finished()
@@ -227,9 +284,8 @@ def gh_api(path="", *args, **kwargs):
                 **kwargs)
 
 
-def github(repo, *steps):
-    remote = step("git", "remote", "get-url", "--", "publish",
-                  stdout="git@github.com:acme/widget.git")
+def github(repo, *steps, url="git@github.com:acme/widget.git"):
+    remote = step("git", "remote", "get-url", "--", "publish", stdout=url)
     sup = ScriptedSupervisor(repo, (remote, *steps))
     return get("github", repo, "publish", sup), sup
 
@@ -256,24 +312,84 @@ def test_github_opens_or_reuses_pr_on_named_remote(tmp_path, existing):
     sup.assert_finished()
 
 
-def test_github_merge_refuses_a_required_queue(tmp_path):
+@pytest.mark.parametrize("url", ["/tmp/widget.git", "./widget.git", "file:///tmp/widget.git"])
+def test_github_local_path_allows_cli_repo_resolution(tmp_path, url):
     remote, sup = github(
-        tmp_path, github_view(), gh_api("/rules/branches/main?per_page=100&page=1",
-                                      data=[{"type": "merge_queue"}]),
+        tmp_path, step("gh", "api", "repos/{owner}/{repo}", data={"permissions": {"push": True}}),
+        url=url,
     )
+    assert remote.permissions() == {"push": True, "admin": False}
+    sup.assert_finished()
+
+
+@pytest.mark.parametrize("url", [
+    "", "https://github.com", "https:///acme/widget.git", "https:/acme/widget.git",
+    "git@github.com:", "https://github.com/acme", "file://elsewhere/acme/widget.git",
+])
+@pytest.mark.parametrize("method", ["permissions", "close"])
+def test_github_rejects_remotes_without_a_repo(tmp_path, url, method):
+    remote, sup = github(tmp_path, url=url)
+    with pytest.raises(ProviderError, match="GitHub remote must identify a repository"):
+        if method == "permissions":
+            remote.permissions()
+        else:
+            remote.close(3)
+    sup.assert_finished()
+
+
+@pytest.mark.parametrize("page", [1, 2])
+def test_github_merge_refuses_a_required_queue(tmp_path, page):
+    rules = "/rules/branches/main?per_page=100&page="
+    steps = [github_view()]
+    if page == 2:
+        steps.append(gh_api(f"{rules}1", data=[{"type": "required_status_checks"}] * 100))
+    steps.append(gh_api(f"{rules}{page}", data=[{"type": "merge_queue"}]))
+    remote, sup = github(tmp_path, *steps)
     with pytest.raises(ProviderError, match="requires a merge queue"):
         remote.merge(3, HEAD, "Merge")
     sup.assert_finished()
 
 
-def test_github_merges_on_named_remote_after_checking_rules(tmp_path):
+@pytest.mark.parametrize("stderr", [
+    "gh: Forbidden (HTTP 403)", "gh: Not Found (HTTP 404)", "gh: Internal Server Error (HTTP 500)",
+])
+def test_github_merge_stops_on_other_rules_errors(tmp_path, stderr):
     remote, sup = github(
-        tmp_path, github_view(), gh_api("/rules/branches/main?per_page=100&page=1", data=[]),
+        tmp_path, github_view(), gh_api("/rules/branches/main?per_page=100&page=1",
+                                      code=1, stderr=stderr),
+    )
+    with pytest.raises(ProviderError) as error:
+        remote.merge(3, HEAD, "Merge")
+    assert str(error.value) == stderr
+    sup.assert_finished()
+
+
+@pytest.mark.parametrize("rules_available", [True, False])
+def test_github_merges_on_named_remote_after_checking_rules(tmp_path, rules_available):
+    endpoint = "/rules/branches/main?per_page=100&page=1"
+    rules = gh_api(endpoint, data=[]) if rules_available else gh_api(
+        endpoint, code=1,
+        stderr="gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)",
+    )
+    remote, sup = github(
+        tmp_path, github_view(), rules,
         gh("pr", "merge", "3", "--merge", "--match-head-commit", HEAD,
            "--subject=Merge task", "--body=Details"),
         github_view(merged=True),
     )
     assert remote.merge(3, HEAD, "Merge task\n\nDetails") == MERGE
+    sup.assert_finished()
+
+
+def test_github_merge_requires_a_merged_pr_after_success(tmp_path):
+    remote, sup = github(
+        tmp_path, github_view(), gh_api("/rules/branches/main?per_page=100&page=1", data=[]),
+        gh("pr", "merge", "3", "--merge", "--match-head-commit", HEAD,
+           "--subject=Merge", "--body="),
+        github_view(),
+    )
+    with pytest.raises(ProviderError, match="provider did not return a merge commit"):
+        remote.merge(3, HEAD, "Merge")
     sup.assert_finished()
 
 
@@ -303,14 +419,17 @@ def test_github_ci_describes_cancelled_check_with_empty_logs(tmp_path):
     sup.assert_finished()
 
 
-def test_github_ci_describes_failed_commit_status(tmp_path):
+@pytest.mark.parametrize("page", [1, 2])
+def test_github_ci_describes_failed_commit_status(tmp_path, page):
     link = "https://ci.example.com/build/7"
-    remote, sup = github(
-        tmp_path, gh_api(f"/commits/{HEAD}/check-runs?per_page=100&page=1",
-                         data={"check_runs": []}),
-        gh_api(f"/commits/{HEAD}/status?per_page=100&page=1",
-               data={"statuses": [{"state": "failure", "context": "external", "target_url": link}]}),
-    )
+    endpoint = f"/commits/{HEAD}/status?per_page=100&page="
+    steps = [gh_api(f"/commits/{HEAD}/check-runs?per_page=100&page=1", data={"check_runs": []})]
+    if page == 2:
+        passing = {"state": "success", "context": "unit", "target_url": None}
+        steps.append(gh_api(f"{endpoint}1", data={"statuses": [passing] * 100}))
+    failed = {"state": "failure", "context": "external", "target_url": link}
+    steps.append(gh_api(f"{endpoint}{page}", data={"statuses": [failed]}))
+    remote, sup = github(tmp_path, *steps)
     assert remote.ci(HEAD) == ("red", f"external (failure): {link}")
     sup.assert_finished()
 
@@ -376,6 +495,45 @@ def test_github_require_check_preserves_existing_protection(repo, fake_remote):
     github.require_check("main", "unit")
     protection["required_status_checks"]["contexts"].append("unit")
     assert json.loads(state_path.read_text())["protection"]["main"] == protection
+
+
+@pytest.mark.parametrize("checks", [{"contexts": ["unit"]}, {"checks": [{"context": "unit"}]}])
+def test_github_require_check_does_not_post_an_existing_check(tmp_path, checks):
+    remote, sup = github(tmp_path, gh_api(
+        "/branches/main/protection", data={"required_status_checks": checks},
+    ))
+    remote.require_check("main", "unit")
+    sup.assert_finished()
+
+
+@pytest.mark.parametrize(("provider", "url", "cli"), [
+    ("github", "https://github.com/acme/widget.git", "gh"),
+    ("gitlab", "https://gitlab.com/group/subgroup/project.git", "glab"),
+])
+def test_provider_reports_missing_cli(tmp_path, monkeypatch, provider, url, cli):
+    sup = Supervisor()
+
+    def run(argv, cwd, timeout_s, stdin):
+        if argv == ["git", "remote", "get-url", "--", "origin"]:
+            return Result(0, url, "", False, 0)
+        assert argv[0] == cli
+        raise FileNotFoundError(cli)
+
+    monkeypatch.setattr(sup, "run", run)
+    with pytest.raises(ProviderError, match=f"^{cli}:"):
+        get(provider, tmp_path, "origin", sup).permissions()
+
+
+def test_provider_rejects_invalid_json(tmp_path):
+    remote, sup = github(tmp_path, gh_api(stdout="not JSON"))
+    with pytest.raises(ProviderError, match="invalid JSON from provider"):
+        remote.permissions()
+    sup.assert_finished()
+
+
+def test_get_rejects_unknown_provider(tmp_path):
+    with pytest.raises(ProviderError, match="unsupported provider"):
+        get("other", tmp_path, "origin", ScriptedSupervisor(tmp_path, ()))
 
 
 def test_provider_does_not_use_output_from_a_timed_out_command(tmp_path):
