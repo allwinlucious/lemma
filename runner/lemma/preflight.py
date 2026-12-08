@@ -9,12 +9,14 @@ from collections import deque
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
+from lemma import provider
 from lemma.adapters import get_adapter
 from lemma.adapters.agy import _SUFFIX as _AGY_EFFORT_SUFFIX
 from lemma.discovery import discover
 from lemma.config import load_config
 from lemma.envpolicy import goldfish_env
 from lemma.families import classify, load_families
+from lemma.proc import Supervisor
 from lemma.scores import normalize
 
 DEGRADED_WARNING = "warning: degraded (one family does all writing: tests and code)"
@@ -166,6 +168,38 @@ def _edit_families(discovered: dict, repo: Path, table: List[dict]) -> set:
     return fams
 
 
+def _check_remote(manifest: dict, repo: Path, sup, problems: List[str]) -> None:
+    remote = manifest["remote"]
+    name = remote["name"]
+    cli = {"github": "gh", "gitlab": "glab"}[remote["provider"]]
+    if not shutil.which(cli):
+        problems.append("%s is not installed" % cli)
+        return
+
+    sup = Supervisor() if sup is None else sup
+    try:
+        result = provider._run(sup, repo, "git", "remote", "get-url", "--", name)
+        if result.exit_code:
+            problems.append("git remote %r does not exist" % name)
+            return
+        host, _ = provider._remote_target(result.stdout.strip())
+        host_args = ("--hostname", host) if host else ()
+        auth = provider._run(sup, repo, cli, "auth", "status", *host_args)
+        if auth.exit_code:
+            problems.append("%s sign-in could not be verified for remote %r" % (cli, name))
+            return
+        access = provider.get(remote["provider"], repo, name, sup).permissions()
+    except provider.ProviderError as exc:
+        problems.append("%s preflight for remote %r failed: %s" % (cli, name, exc))
+        return
+
+    if not access["push"]:
+        problems.append("remote %r requires push permission" % name)
+    if manifest.get("ci", {}).get("owned") and not access["admin"]:
+        problems.append("warning: no admin permission for remote %r, so the required check "
+                        "will not be enforced" % name)
+
+
 def preflight(manifest: dict, sup, discovered: Optional[dict] = None) -> List[str]:
     problems: List[str] = []
     slots = list(_slots(manifest))
@@ -221,6 +255,8 @@ def preflight(manifest: dict, sup, discovered: Optional[dict] = None) -> List[st
         if subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", ref],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode != 0:
             problems.append("base branch %s does not exist" % manifest["base_branch"])
+        if manifest.get("mode") == "remote":
+            _check_remote(manifest, repo, sup, problems)
 
     if manifest.get("degraded"):
         editors = _edit_families(discovered, repo, table)
