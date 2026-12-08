@@ -10,6 +10,7 @@ Status: local mode works now. Remote mode (push, pull requests, CI as the gate) 
 
 - Python 3.9 or newer (standard library only).
 - git.
+- Supported model CLIs are Claude Code, Codex, Antigravity (agy), and Cursor (`cursor-agent`). Lemma v1 uses Cursor only for read-only roles such as reviews because it cannot enforce worktree-only edits. Lemma runs Cursor in Ask mode.
 - At least two supported model CLIs, each signed in. Two families are enough for full independence, if both can do editing work. Antigravity (agy) 1.5.25 cannot keep edits inside the worktree, so Lemma uses it only for read-only roles (reviewers, lead questions). A Claude Code + agy setup therefore runs degraded: one family writes both tests and code, and reviewers still come from the other family.
 
 ## Install
@@ -26,6 +27,8 @@ Lemma is a skill pack for Claude Code, Codex and Antigravity (agy). See [INSTALL
 
 Lemma asks each installed CLI which models it offers. It scores them with LiveBench (CC BY 4.0, https://livebench.ai/). Scores ship in `data/livebench.json`. When the local copy is older than 7 days, or a model has no score, the lead refreshes it while planning. Nothing about you or your repo is sent.
 
+Grok models, including those offered through Cursor, belong to the `grok` family for independence checks.
+
 Picking order:
 
 1. A family different from the author of the work. Test writers differ from builders. Reviewers differ from builders and fixers.
@@ -34,6 +37,12 @@ Picking order:
 4. Among equal scores, the CLI with the most quota left for that model. Unknown quota counts as 50% left. If quota is also tied, prefer the CLI with the fewest slots assigned so far, then sort by CLI name and model ID.
 
 Review panels follow risk: trivial gets 1 reviewer (requirements & logic), routine 2 (requirements & logic, tests & CI), high 5 (requirements & logic, regression, robustness (blind), security, tests & CI). A task marked performance-sensitive also gets a performance reviewer.
+
+For each slot, `last_resort_clis` moves eligible models from the listed CLIs behind other eligible models, even if a listed model is pinned. To use Cursor as a last resort, put this in `.lemma/config.json`:
+
+```json
+{"last_resort_clis": ["cursor"]}
+```
 
 The lineup is fixed at approval. Fallbacks only move to models that keep family independence.
 
