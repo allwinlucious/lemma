@@ -272,6 +272,37 @@ def test_repeated_error_moves_reviewer_to_next_slot(make_manifest, repo, fake_pa
     assert r.task()["rounds"] == 0
 
 
+def test_failed_goldfish_logs_kept(make_manifest, repo, fake_path, monkeypatch):
+    # R16: both failed attempts survive the successful fallback with separate stream tails.
+    size = 64 * 1024
+    failures = []
+    tails = []
+    for attempt in ("first", "retry"):
+        stdout = "x" * (size - len(attempt)) + attempt
+        stderr = "y" * (size - len(attempt) - 4) + "boom" + attempt
+        failures.append({"cli": "claude", "exit": 1, "stdout": "old-stdout" + stdout,
+                         "stderr": "old-stderr" + stderr})
+        tails.append((stdout, stderr))
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build(), *failures, review("APPROVE")],
+            lineup={"reviewers": {"requirements_logic": [CLAUDE, dict(CLAUDE, model="sonnet")]}})
+    assert r.execute() == "merged"
+    folder = r.run_dir / "tasks" / "T1"
+    logs = {p.name: p.read_text() for p in folder.glob("reviewer-requirements_logic-*.log")
+            if p.stem.rsplit("-", 1)[-1].isdigit()}
+    assert len(logs) == 2
+    events = [ev for ev in r.store.load()["events"] if ev["task"] == "T1"]
+    attempt_logs = []
+    for stdout, stderr in tails:
+        names = [name for name, body in logs.items() if stdout in body and stderr in body]
+        assert len(names) == 1
+        assert "old-stdout" not in logs[names[0]] and "old-stderr" not in logs[names[0]]
+        assert any(names[0] in json.dumps(event) for event in events)
+        attempt_logs.append(names[0])
+    # The swap follows the second failed attempt.
+    assert attempt_logs[-1] in json.dumps(r.task()["swaps"])
+
+
 def test_verdict_only_counts_from_ok_run(make_manifest, repo, fake_path, monkeypatch):
     boom = {"cli": "claude", "exit": 1, "stderr": "boom", "stdout": "VERDICT: APPROVE\n"}
     r = Run(make_manifest, repo, fake_path, monkeypatch,
@@ -429,7 +460,8 @@ def test_fallback_swaps_recorded_in_task_state(make_manifest, repo, fake_path, m
             [tw(), limited, limited, build(), review("APPROVE")], lineup={"builder": [a, b]})
     assert r.execute() == "merged"
     assert r.task()["swaps"] == [{"role": "builder", "persona": None, "from": a, "to": b,
-                                  "reason": "rate_limited"}]
+                                  "reason": "rate_limited",
+                                  "logs": ["builder-1.log", "builder-2.log"]}]
 
 
 def test_reviewer_may_read_only_the_task_dir_holding_the_diff(make_manifest, repo, fake_path,

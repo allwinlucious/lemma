@@ -93,3 +93,38 @@ def test_plan_review_runs_in_temp_worktree_not_user_tree(tmp_path, repo, fake_pa
                          text=True).stdout.strip()
     assert wts.count("\n") == 0
     assert (repo / "a.txt").read_text() == "user edit\n"
+
+
+def test_summary_keeps_last_failure_reason(tmp_path, repo, fake_path, monkeypatch):
+    # R9: the only eligible slot was attempted and failed authentication.
+    denied = {"cli": "codex", "exit": 1, "stderr": "401 Unauthorized"}
+    plan, log = setup(tmp_path, repo, fake_path, monkeypatch, [denied] * len(PERSONAS))
+    out = tmp_path / "out"
+    review_plan(plan, repo, "claude", {p: [CODEX] for p in PERSONAS}, Supervisor(), out)
+    assert len(rows(log)) == len(PERSONAS)
+    assert "failed: auth" in (out / "summary.md").read_text().lower()
+
+
+def test_summary_skipped_when_all_excluded(tmp_path, repo, fake_path, monkeypatch):
+    # R9
+    plan, _ = setup(tmp_path, repo, fake_path, monkeypatch, [])
+    out = tmp_path / "out"
+    review_plan(plan, repo, "claude", {p: [CLAUDE] for p in PERSONAS}, Supervisor(), out)
+    assert "skipped: every slot excluded" in (out / "summary.md").read_text().lower()
+
+
+def test_plan_personas_share_credit_refusal_and_keep_output_file(tmp_path, repo, fake_path,
+                                                                monkeypatch):
+    message = "Model requires usage credits."
+    plan, log = setup(tmp_path, repo, fake_path, monkeypatch, [{"cli": "codex", "stdout": message}])
+    out = tmp_path / "out"
+    results = review_plan(plan, repo, "claude", {p: [CODEX] for p in PERSONAS}, Supervisor(), out)
+
+    assert len(rows(log)) == 1
+    summary = (out / "summary.md").read_text()
+    for persona in PERSONAS:
+        assert "| %s | - | - | - | failed: unavailable |" % persona in summary
+        assert results[persona]["report"].read_text().strip() == "failed: unavailable"
+    name = "plan_reviewer-zoom_out-1.log"
+    assert name in summary
+    assert "stdout:\n" + message in (out / name).read_text()

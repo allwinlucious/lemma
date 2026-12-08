@@ -41,12 +41,13 @@ def review_plan(plan_path: Path, repo: Path, lead_family: str, slots: Dict[str, 
     out_dir.mkdir(parents=True, exist_ok=True)
     plan = Path(plan_path).read_text(encoding="utf-8")
     results, notes = {}, []  # type: Dict[str, dict], List[str]
+    unavailable = set()
     with _workdir(Path(repo), plan) as wt:
         for persona in PLAN_PERSONAS:
             prompt = render("plan_reviewer", persona=persona_text(persona, "plan"), plan=plan)
             results[persona] = run_persona(sup, "plan_reviewer", persona,
                                            slots.get(persona, []), wt, prompt, timeout_s,
                                            [lead_family], out_dir, notes, backoff_s,
-                                           verdict_retries)
+                                           verdict_retries, unavailable=unavailable)
     write_summary(out_dir, "Plan review", results, notes)
     return results

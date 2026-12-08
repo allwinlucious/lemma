@@ -6,7 +6,7 @@ import tempfile
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Iterator, List, Optional, Sequence, Tuple
 
 from lemma import NAME
 from lemma.envpolicy import goldfish_env
@@ -24,6 +24,7 @@ class RunStatus(str, Enum):
     OK = "ok"
     AUTH_ERROR = "auth_error"
     RATE_LIMITED = "rate_limited"
+    UNAVAILABLE = "unavailable"
     TIMEOUT = "timeout"
     ERROR = "error"
 
@@ -54,13 +55,54 @@ class RunResult:
     raw: Result
 
 
-_RATE = re.compile(r"rate.?limit|429|quota", re.I)
-_AUTH = re.compile(r"please sign in|not logged in|invalid api key|401 unauthorized"
+def write_failure_log(directory: Path, stem: str, stdout: str, stderr: str) -> str:
+    directory.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while True:
+        path = directory / ("%s-%d.log" % (stem, n))
+        try:
+            stream = path.open("x", encoding="utf-8")
+            break
+        except FileExistsError:
+            n += 1
+    with stream:
+        for label, data in (("stdout", stdout), ("stderr", stderr)):
+            tail = data[-65536:].encode("utf-8")[-65536:]
+            stream.write("%s:\n%s\n" % (label, tail.decode("utf-8", errors="ignore")))
+    return path.name
+
+
+_RATE = re.compile(
+    r"^(?:(?:api )?error:[^\r\n]*\b(?:429|too many requests|resource_exhausted"
+    r"|rate[ -]?limit(?:ed|s)?|quota|you['’]ve hit your usage limit)\b"
+    r"|you['’]ve hit your usage limit\b"
+    r"|(?:(?:error|http(?: error| status)?|unexpected status):?[ \t]+)?429\b"
+    r"|rate[ -]?limit(?:ed|s)?\b|quota (?:exceeded|exhausted)\b|too many requests\b)[^\r\n]*",
+    re.I | re.M)
+_CREDIT_ERROR = re.compile(r"^error:[ \t]*insufficient_quota\b", re.I | re.M)
+_CREDIT_NOTICE = re.compile(
+    r"[\w.-]+(?: [\w.-]+)* requires usage credits"
+    r"(?:\. Switch to another model, or manage usage credits at \S+, to continue)?\.?", re.I)
+_AUTH = re.compile(r"please run /login|please sign in|not logged in|invalid api key|401 unauthorized"
                    r"|authentication (failed|required)|unauthori[sz]ed", re.I)
 # stdout also carries project output (test runs, logs): only the CLIs' own sign-in messages
 # count there; generic words like "401 Unauthorized" count on stderr only.
-_AUTH_STDOUT = re.compile(r"please sign in|not logged in|invalid api key|please run /login",
-                          re.I)
+_AUTH_NOTICE = re.compile(
+    r"^(?:(?:please sign in|not logged in|invalid api key|please run /login)\b"
+    r"|(?:api )?error:[^\r\n]*\b401\b"
+    r"|[^\r\n]* · please run /login[.!]?[ \t]*\r?$)", re.I | re.M)
+
+
+def rate_limit_lines(text: str) -> Iterator[str]:
+    for match in _RATE.finditer(text):
+        yield match.group()
+
+
+def diagnostic_stdout(stdout: str, output: str) -> str:
+    # Codex can write its final message to a file alongside ordinary process output.
+    if stdout and output and stdout != output:
+        return stdout + "\n" + output
+    return stdout or output
 
 
 def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
@@ -68,11 +110,18 @@ def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
         return RunStatus.TIMEOUT
     text = output if output is not None else result.stdout
     if result.exit_code == 0 and text.strip():
+        if _CREDIT_NOTICE.fullmatch(text.strip()):
+            return RunStatus.UNAVAILABLE
         return RunStatus.OK
-    blob = "%s\n%s" % (result.stderr, result.stdout)
-    if _RATE.search(blob):
+    stdout = diagnostic_stdout(result.stdout, text)
+    blob = "%s\n%s" % (result.stderr, stdout)
+    if _CREDIT_ERROR.search(blob) or any(
+            s.strip().lower() == "insufficient_quota" or _CREDIT_NOTICE.fullmatch(s.strip())
+            for s in (result.stdout, result.stderr, text)):
+        return RunStatus.UNAVAILABLE
+    if any(rate_limit_lines(blob)):
         return RunStatus.RATE_LIMITED
-    if _AUTH.search(result.stderr) or _AUTH_STDOUT.search(result.stdout):
+    if _AUTH.search(result.stderr) or _AUTH_NOTICE.search(blob):
         return RunStatus.AUTH_ERROR
     return RunStatus.ERROR
 

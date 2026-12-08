@@ -39,6 +39,7 @@ def review_branch(repo: Path, base: str, head: str, panel: Union[str, List[str]]
     task = "Standalone review of `%s..%s` (%s). Commits:\n%s" % (
         base, head, head_sha[:12], commits or "(none)")
     results, notes = {}, []  # type: Dict[str, dict], List[str]
+    unavailable = set()
     with temp_worktree(repo, "review", head_sha) as wt:
         for persona in personas:
             blind_dir, read_dirs = None, [review_in]
@@ -58,7 +59,7 @@ def review_branch(repo: Path, base: str, head: str, panel: Union[str, List[str]]
                 results[persona] = run_persona(sup, role, persona, slots.get(persona, []), cwd,
                                                prompt, timeout_s, [author_family], out_dir,
                                                notes, backoff_s, verdict_retries,
-                                               read_dirs=read_dirs)
+                                               read_dirs=read_dirs, unavailable=unavailable)
             finally:
                 if blind_dir is not None:
                     shutil.rmtree(str(blind_dir), ignore_errors=True)

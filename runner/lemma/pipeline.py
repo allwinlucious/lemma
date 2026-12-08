@@ -13,7 +13,7 @@ from .adapters.base import GOLDFISH_TMP, RunResult, RunStatus
 from .envpolicy import check_env_with_notice
 from .manifest import limits
 from .prompts import persona_text, render
-from .slots import SlotsExhausted, call_with_fallback
+from .slots import SlotsExhausted, UnavailableKey, call_with_fallback
 from .verdict import panel_decision, parse_verdict
 
 SUBMISSION = ".%s-submission.md" % NAME
@@ -119,7 +119,8 @@ class TaskPipeline:
 
         author_family: a family, or a collection of families, that must not be used.
         RATE_LIMITED/TIMEOUT retry the same slot once after backoff_s, ERROR retries it
-        once at once; a second failure, AUTH_ERROR or a CLI that cannot start moves on.
+        once at once. A second failure, AUTH_ERROR, UNAVAILABLE or a CLI that cannot
+        start moves on. Model and CLI quota exclusions are saved across resumes.
         In the task worktree (or the run worktree, for the final gate) an edit role's retry
         or fallback starts from the commit seen before the call, so a failed attempt's
         partial edits never reach a commit.
@@ -155,10 +156,18 @@ class TaskPipeline:
             e["swaps"] = list(e.get("swaps") or []) + [event]
             self.store.save(st)
 
+        def persist_unavailable(key: UnavailableKey) -> None:
+            st = self.store.load()
+            st.setdefault("unavailable", []).append(key)
+            self.store.save(st)
+
+        unavailable = {tuple(key) for key in self.store.load().get("unavailable", [])}
         res, slot = call_with_fallback(self.sup, role, persona, slots, cwd, prompt, self.timeout,
                                        excluded, self.backoff_s, record=record,
                                        log=lambda m: self.store.log(task_id, m),
-                                       before_retry=before_retry, read_dirs=read_dirs)
+                                       before_retry=before_retry, read_dirs=read_dirs,
+                                       unavailable=unavailable, on_unavailable=persist_unavailable,
+                                       log_dir=self.run_dir / "tasks" / task_id)
         st = self.store.load()
         e = entry(st)
         e["slots"] = dict(e.get("slots") or {}, **{key: slot})
@@ -247,9 +256,7 @@ class TaskPipeline:
         task = next(t for t in self.m["tasks"] if t["id"] == task_id)
         try:
             return self._run(task)
-        except SlotsExhausted as e:
-            msg = "no independent model available for %s" % e.role
-        except _TaskFailed as e:
+        except (SlotsExhausted, _TaskFailed) as e:
             msg = str(e)
         self.store.set_task(task_id, state="failed")
         self._note(task_id, msg)

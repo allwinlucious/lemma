@@ -108,8 +108,7 @@ class Scheduler:
             self.pipe.call_slot(FINAL, "test_writer", None, self.m["lineup"][FINAL]["test_writer"],
                                 self.run_wt, prompt, self.m["lead"]["family"])
         except SlotsExhausted as e:
-            report.write_text("no independent model available for %s\n" % e.role,
-                              encoding="utf-8")
+            report.write_text(str(e) + "\n", encoding="utf-8")
             self._set_final(state="failed")
             return False
         if (self.run_wt / SUBMISSION).exists():
