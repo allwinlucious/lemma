@@ -275,3 +275,88 @@ def test_quota_does_not_override_score():
                             quota=_review_quota(1, 100))
     reviewer = result["lineup"]["T1"]["reviewers"]["requirements_logic"][0]
     assert (reviewer["cli"], reviewer["model"]) == ("claude", "claude-opus-5-5")
+
+
+# --- last-resort CLIs (R3) ---
+
+GROK = model("grok-5", "cursor", "grok")
+GROK_SCORES = {"models": {**SCORES["models"], "grok-5": row(95)}}
+
+
+def _ids(slots):
+    return [(s["cli"], s["model"]) for s in slots]
+
+
+def test_last_resort_cli_never_first_when_alternative():
+    # R3: cursor grok scores highest for a reviewer, but gemini is available. gpt and gemini
+    # can both edit (not degraded), so the high-risk panel's family spread would otherwise
+    # lead later personas with grok.
+    def enforce(cli, role):
+        return _real_can_enforce(cli, role) if cli == "cursor" else True
+
+    avail = [AVAIL[0], AVAIL[3], GROK]
+    plain = lineup.propose([task(risk="high")], LEAD, avail, GROK_SCORES,
+                           cfg(pin={"builder": ["gpt-6.2-astra"]}), enforce)
+    assert plain["lineup"]["T1"]["reviewers"]["requirements_logic"][0]["cli"] == "cursor"
+    r = lineup.propose([task(risk="high")], LEAD, avail, GROK_SCORES,
+                       cfg(last_resort_clis=["cursor"]), enforce)
+    assert r["degraded"] is False
+    assert r["lineup"]["T1"]["builder"][0]["model"] == "gpt-6.2-astra"
+    for persona, slots in r["lineup"]["T1"]["reviewers"].items():
+        assert _ids(slots) == [("agy", "gemini-4-neon"), ("cursor", "grok-5")], persona
+    assert not any("used as last resort" in n for n in r["notes"])
+
+
+@pytest.mark.parametrize("pin", [{}, {role: ["gpt-6.2-astra"] for role in
+                                      ("builder", "test_writer", "reviewer", "blind_reviewer")}],
+                         ids=["by-score", "pinned"])
+def test_last_resort_slots_follow_all_others_in_every_role(pin):
+    # R3: every role's list, including _final; neither score nor a pin puts it first.
+    avail = [AVAIL[0], AVAIL[2], AVAIL[3]]
+    r = lineup.propose([task(risk="high")], LEAD, avail, SCORES,
+                       cfg(last_resort_clis=["codex"], pin=pin), yes)
+    e = r["lineup"]["T1"]
+    lists = [e["builder"], e["test_writer"], r["lineup"]["_final"]["test_writer"],
+             *e["reviewers"].values()]
+    for slots in lists:
+        clis = [s["cli"] for s in slots]
+        assert clis[0] != "codex", clis
+        assert clis == sorted(clis, key=lambda c: c == "codex"), clis
+    assert not any("used as last resort" in n for n in r["notes"])
+
+
+def test_last_resort_not_first_when_alternative_is_builder_family():
+    # R3: in a degraded run the builder's own family is still an allowed reviewer slot, so
+    # preferring another family must not put the last-resort CLI first.
+    r = lineup.propose([task()], LEAD, [AVAIL[2], GROK], GROK_SCORES,
+                       cfg(last_resort_clis=["cursor"]), _real_can_enforce)
+    assert r["degraded"] is True
+    for slots in r["lineup"]["T1"]["reviewers"].values():
+        assert _ids(slots) == [("claude", "claude-opus-5-5"), ("cursor", "grok-5")]
+
+
+def test_last_resort_used_with_note_when_only_option():
+    # R3: only cursor can fill the review roles here; the note names the CLI and the role.
+    def enforce(cli, role):
+        if cli == "claude" and role in ("reviewer", "blind_reviewer"):
+            return False
+        return _real_can_enforce(cli, role)
+
+    r = lineup.propose([task(risk="high")], LEAD, [AVAIL[2], GROK], GROK_SCORES,
+                       cfg(last_resort_clis=["cursor"]), enforce)
+    for slots in r["lineup"]["T1"]["reviewers"].values():
+        assert _ids(slots) == [("cursor", "grok-5")]
+    assert "cursor used as last resort for reviewer" in r["notes"]
+    assert "cursor used as last resort for blind_reviewer" in r["notes"]
+    assert "cursor used as last resort for builder" not in r["notes"]
+    assert "cursor used as last resort for test_writer" not in r["notes"]
+
+
+def test_quota_ordering_keeps_last_resort_last():
+    # R3, plan-2 R13: far more quota left does not move a last-resort slot ahead.
+    avail = [AVAIL[0], AVAIL[2], model("claude-opus-5-5", "agy", "claude")]
+    r = lineup.propose([task(risk="high")], LEAD, avail, SCORES,
+                       cfg(last_resort_clis=["agy"]), _real_can_enforce,
+                       quota=_review_quota(1, 100))
+    for slots in r["lineup"]["T1"]["reviewers"].values():
+        assert _ids(slots) == [("claude", "claude-opus-5-5"), ("agy", "claude-opus-5-5")]
