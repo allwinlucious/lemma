@@ -10,6 +10,7 @@ State keys a test may edit:
   checks       {head SHA or branch: [{"name", "bucket": pass|fail|pending|skipping|cancel,
                 "log"}]}; a SHA entry wins over a branch entry
   down         true: every command fails as if the API were unreachable
+  signed_out   true: `auth status` and every other command fail as with no login
   race_on_merge  true: the PR head moves just as `pr merge` reaches the server
 Recorded: calls [{"argv", "user_env"}], prs, protection {branch: body}.
 """
@@ -561,7 +562,13 @@ def cmd_api(state, args):
 def dispatch(state, argv):
     if state.get("down"):
         raise Fail("error connecting to api.github.com\ncheck your internet connection")
-    if argv[:1] == ["api"]:
+    if state.get("signed_out"):
+        raise Fail("You are not logged into any GitHub hosts. To log in, run: gh auth login",
+                   1 if argv[:1] == ["auth"] else 4)
+    if argv[:2] == ["auth", "status"]:
+        parse(argv[2:], {"--hostname": ("-h", True), "--active": ("-a", False)})
+        print("github.com\n  Logged in to github.com account acme (keyring)")
+    elif argv[:1] == ["api"]:
         cmd_api(state, argv[1:])
     elif argv[:1] == ["pr"] and len(argv) > 1:
         cmd_pr(state, argv[1], argv[2:])
