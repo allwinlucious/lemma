@@ -164,3 +164,33 @@ def repo(tmp_path):
     g("add", "-A")
     g("commit", "-q", "-m", "init")
     return r
+
+
+# --- fake remote + fake gh (Plan 3, Task 1) ---
+
+@pytest.fixture
+def fake_remote(repo, tmp_path, monkeypatch):
+    """(bare_path, gh_state_path): `origin` is a local bare repo holding `main`, and a fake
+    `gh` (tests/fakegh.py) is first on PATH, keeping its state in the JSON file."""
+    import shlex
+    import subprocess
+
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True,
+                   capture_output=True)
+    for args in (["remote", "add", "origin", str(bare)], ["push", "-q", "origin", "main"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+    state = tmp_path / "gh-state.json"
+    state.write_text(json.dumps({
+        "bare": str(bare), "permissions": {"admin": True, "push": True}, "prs": [],
+        "checks": {}, "protection": {}, "calls": [], "run_ids": {}, "logs": {}}))
+    bindir = tmp_path / "gh-bin"
+    bindir.mkdir()
+    shim = bindir / "gh"
+    fake = Path(__file__).parent / "fakegh.py"
+    shim.write_text("#!/bin/sh\nexec %s \"$@\"\n"
+                    % " ".join(shlex.quote(str(p)) for p in (sys.executable, fake, state)))
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir), prepend=":")
+    return bare, state
