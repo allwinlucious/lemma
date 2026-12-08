@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 
 import pytest
 
@@ -22,7 +23,7 @@ def test_invalid_needs_reports_check_index(make_manifest, needs):
 
 def test_syntax_check_never_executes_or_infers_commands(make_manifest, repo):
     marker = repo / "executed"
-    cmd = 'case "$(touch %s)" in x) unknown-command ;; esac' % marker
+    cmd = 'case "$(touch %s)" in x) unknown-command ;; esac' % shlex.quote(str(marker))
     assert _ck(make_manifest, repo, cmd, needs=[]) == []
     assert not marker.exists()
 
