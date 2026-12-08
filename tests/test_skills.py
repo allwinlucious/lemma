@@ -64,6 +64,12 @@ def test_plan_skill_mentions_quota_in_lineup():
     assert re.search(r"\bquota\b", lineup_section, re.I)
 
 
+def test_plan_skill_tells_lead_to_fill_check_needs():
+    # R1: skills/lemma-plan/SKILL.md tells the lead to fill `needs` for each check while planning.
+    planning = _text("lemma-plan").split("\n## 4.", 1)[0]
+    assert re.search(r'["`]needs["`]', planning)
+
+
 @pytest.mark.parametrize("panel", ["trivial", "routine", "high"])
 def test_review_skill_draft_passes_lineup(panel, repo, tmp_path, monkeypatch, capsys,
                                          fake_quota_clis):

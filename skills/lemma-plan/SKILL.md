@@ -32,7 +32,7 @@ Write `$RUN/plan.md` section by section. Show each section and get the user's OK
    - No CI in the repo (or a new repo): Lemma owns CI. Write the stages as exact commands with their tool prerequisites. Lemma does not yet generate a CI task, so say so in the section; the local checks below are the gate.
    - CI exists: suggest improvements. If the user accepts, Lemma owns CI from then on; if they decline, Lemma does not touch CI.
    - Either way, record the repo's existing check commands (lint, tests, build) for local runs.
-3. **Checks**: the exact commands the runner runs in each task worktree, as `name: cmd`. They must pass on the finished code and exist on PATH or in the repo. At least one.
+3. **Checks**: give at least one named shell command that must pass in each finished task worktree. Fill `needs` for each check with the program names it needs on PATH and its repo-relative input paths. Use `[]` for no prerequisites; omitting the field leaves prerequisites unverified.
 4. **Tasks**, in dependency order. Each task has: `id` (e.g. `T1`; letters, digits, `.`, `_`, `-`, no `--`), title, scope, files touched, `depends_on`, the requirement IDs it covers, `risk` (`trivial | routine | high`, with one line why), whether it is performance-sensitive (`performance: true` adds a Performance reviewer to its panel), and a **test spec**: unit and acceptance tests, each mapped to requirement IDs, with the exact interfaces (module paths, function signatures, CLI flags) the tests call, so tests written before the code compile. Panel size follows risk: trivial one reviewer, routine requirements & logic + tests & CI, high the full panel. Tell the user that high risk costs more usage.
 5. **Integration test spec**: run-level tests that exercise the requirements end to end after every task merges.
 
@@ -48,7 +48,7 @@ Write `$RUN/plan.md` section by section. Show each section and get the user's OK
    {"schema": 1, "run_id": "<RUN_ID>", "repo": "<REPO absolute>", "base_branch": "<branch>",
     "mode": "local", "lead": {"cli": "...", "model": "...", "effort": "...", "family": "..."},
     "requirements": [{"id": "R1", "text": "..."}],
-    "checks": [{"name": "unit", "cmd": "..."}],
+    "checks": [{"name": "unit", "cmd": "sh scripts/test.sh", "needs": ["sh", "scripts/test.sh"]}],
     "integration_test_spec": "...",
     "tasks": [{"id": "T1", "title": "...", "depends_on": [], "requirements": ["R1"],
                "risk": "routine", "performance": false,
@@ -76,7 +76,7 @@ Write `$RUN/plan.md` section by section. Show each section and get the user's OK
 
 `"$LEMMA" preflight --manifest "$RUN/run.json"`
 
-stdout is a JSON list of problems; empty means ready. Entries starting `warning:` do not block. Exit 1 means something blocks (CLI not signed in, model not offered, role contract not enforceable, check command missing, base branch missing). Fix with the user (sign in, change the draft and re-run `lineup`), then run preflight again.
+stdout is a JSON list of problems; empty means ready. Entries starting `warning:` do not block. Exit 1 means something blocks (CLI not signed in, model not offered, role contract not enforceable, invalid shell syntax, missing declared prerequisite, base branch missing). Fix with the user (sign in, change the draft and re-run `lineup`), then run preflight again.
 
 ## 6. Approval gate (the last stop)
 

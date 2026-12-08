@@ -30,7 +30,7 @@ def claude_test_writers(m):
 
 
 def _m(make_manifest, repo, **kw):
-    kw.setdefault("checks", [{"name": "unit", "cmd": "sh -c true"}])
+    kw.setdefault("checks", [{"name": "unit", "cmd": "sh -c true", "needs": ["sh"]}])
     return claude_test_writers(make_manifest(repo=str(repo), **kw))
 
 
@@ -69,16 +69,67 @@ def test_blind_reviewer_role(make_manifest, repo, monkeypatch):
     assert any("blind_reviewer" in x for x in p) and not any(", reviewer " in x for x in p)
 
 
-def test_check_command_missing(make_manifest, repo):
-    p = preflight(_m(make_manifest, repo, checks=[{"name": "u", "cmd": "nope-xyz --q"}]),
-                  None, _disc())
-    assert any("nope-xyz" in x for x in p)
+def test_check_without_needs_is_unverified_warning(make_manifest, repo):
+    """R1: A check without `needs` is reported as 'prerequisites not verified' (warning, not problem)."""
+    m = _m(make_manifest, repo,
+           checks=[{"name": "unit", "cmd": "unverified-tool-xyz --quiet"}])
+    assert validate(m) == []
+    problems = preflight(m, None, _disc())
+    assert len(problems) == 1, problems
+    assert problems[0].startswith("warning:"), problems
+    assert "unit" in problems[0], problems
+    assert "prerequisites not verified" in problems[0].lower(), problems
+    assert "unverified-tool-xyz" not in problems[0], problems
+
+
+def test_declared_needs_missing_program_is_problem(make_manifest, repo):
+    """R1: Explicitly declared `needs` verifies executables on PATH and repo paths."""
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "check.sh").write_text("#!/bin/sh\ntrue\n")
+    ok_manifest = _m(make_manifest, repo, checks=[{
+        "name": "unit", "cmd": "sh scripts/check.sh", "needs": ["sh", "scripts/check.sh"],
+    }])
+    assert validate(ok_manifest) == []
+    assert preflight(ok_manifest, None, _disc()) == []
+
+    missing_prog = _m(make_manifest, repo, checks=[{
+        "name": "unit", "cmd": "true", "needs": ["sh", "nope-xyz"],
+    }])
+    problems = preflight(missing_prog, None, _disc())
+    assert len(problems) == 1, problems
+    assert not problems[0].startswith("warning:"), problems
+    assert "unit" in problems[0] and "nope-xyz" in problems[0], problems
+
+    missing_path = _m(make_manifest, repo, checks=[{
+        "name": "unit", "cmd": "true", "needs": ["scripts/missing.sh"],
+    }])
+    problems = preflight(missing_path, None, _disc())
+    assert len(problems) == 1, problems
+    assert not problems[0].startswith("warning:"), problems
+    assert "unit" in problems[0] and "scripts/missing.sh" in problems[0], problems
+
+
+def test_syntax_error_still_caught(make_manifest, repo):
+    """R1: Shell syntax check (sh -n) catches malformed check commands as a blocking problem."""
+    valid = _m(make_manifest, repo, checks=[{
+        "name": "lint", "cmd": "if true; then sh -c true; fi", "needs": ["sh"],
+    }])
+    assert preflight(valid, None, _disc()) == []
+
+    for broken_cmd in ("if true; then sh -c true", "sh -c 'unclosed"):
+        bad = _m(make_manifest, repo, checks=[{
+            "name": "lint", "cmd": broken_cmd, "needs": ["sh"],
+        }])
+        problems = preflight(bad, None, _disc())
+        assert len(problems) == 1, (broken_cmd, problems)
+        assert not problems[0].startswith("warning:"), problems
+        assert "lint" in problems[0], problems
 
 
 def test_check_command_repo_file(make_manifest, repo):
     (repo / "run.sh").write_text("#!/bin/sh\n")
-    assert preflight(_m(make_manifest, repo, checks=[{"name": "u", "cmd": "run.sh a"}]),
-                     None, _disc()) == []
+    check = {"name": "u", "cmd": "./run.sh a", "needs": ["run.sh"]}
+    assert preflight(_m(make_manifest, repo, checks=[check]), None, _disc()) == []
 
 
 def test_base_branch_missing(make_manifest, repo):
@@ -100,8 +151,11 @@ def test_degraded_flagged_when_two_families_can_write(make_manifest, repo):
     assert len(p) == 1 and "can write independently" in p[0] and "claude, gpt" in p[0]
 
 
-def _ck(make_manifest, repo, cmd):
-    return preflight(_m(make_manifest, repo, checks=[{"name": "u", "cmd": cmd}]), None, _disc())
+def _ck(make_manifest, repo, cmd, needs=("sh",)):
+    check = {"name": "u", "cmd": cmd}
+    if needs is not None:
+        check["needs"] = list(needs)
+    return preflight(_m(make_manifest, repo, checks=[check]), None, _disc())
 
 
 def test_check_env_prefix_ok(make_manifest, repo):
@@ -112,15 +166,10 @@ def test_check_cd_and_ok(make_manifest, repo):
     assert _ck(make_manifest, repo, "cd sub && sh -c true") == []
 
 
-def test_check_cd_and_missing_flagged(make_manifest, repo):
-    p = _ck(make_manifest, repo, "cd sub && nosuchtool")
-    assert len(p) == 1 and "nosuchtool" in p[0]
-
-
 def test_check_relative_script(make_manifest, repo):
     (repo / "ci").mkdir()
     (repo / "ci" / "test.sh").write_text("#!/bin/sh\n")
-    assert _ck(make_manifest, repo, "./ci/test.sh") == []
+    assert _ck(make_manifest, repo, "./ci/test.sh", needs=("./ci/test.sh",)) == []
 
 
 def test_real_agy_edit_slot_rejected(make_manifest, repo):
@@ -197,38 +246,6 @@ def test_check_shell_keywords_not_flagged(make_manifest, repo):
                 "time sh -c true",
                 "$(command -v sh) -c true"):
         assert _ck(make_manifest, repo, cmd) == [], cmd
-
-
-def test_check_keyword_body_still_checked(make_manifest, repo):
-    p = _ck(make_manifest, repo, "if true; then nosuchtool; fi")
-    assert len(p) == 1 and "nosuchtool" in p[0]
-
-
-# R4: both the first arm and later arms must be checked.
-@pytest.mark.parametrize("cmd", ["case x in x) nosuchtool ;; esac",
-                                 "case x in x) true ;; *) nosuchtool ;; esac"])
-def test_case_arms_checked(make_manifest, repo, cmd):
-    p = _ck(make_manifest, repo, cmd)
-    assert len(p) == 1 and "nosuchtool" in p[0], p
-
-
-# R4: case patterns are not commands.
-def test_case_two_arms_ok(make_manifest, repo):
-    assert _ck(make_manifest, repo, "case x in x) true ;; *) true ;; esac") == []
-
-
-# R4: time options must be skipped and the timed command checked.
-def test_time_with_options(make_manifest, repo):
-    assert _ck(make_manifest, repo, "time -p sh -c true") == []
-    p = _ck(make_manifest, repo, "time -p nosuchtool")
-    assert len(p) == 1 and "nosuchtool" in p[0], p
-
-
-# R4: command forwards execution except in lookup mode.
-def test_command_builtin(make_manifest, repo):
-    assert _ck(make_manifest, repo, "command -v nosuchtool") == []
-    p = _ck(make_manifest, repo, "command nosuchtool")
-    assert len(p) == 1 and "nosuchtool" in p[0], p
 
 
 @pytest.fixture

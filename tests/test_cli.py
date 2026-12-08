@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import subprocess
@@ -33,9 +34,9 @@ def run_dir(repo, m):
     return repo / ".lemma" / "runs" / m["run_id"]
 
 
-def lock_by_other(rd):
-    rd.mkdir(parents=True, exist_ok=True)
-    (rd / "lock").write_text(str(os.getppid()))  # a live process that is not us
+def assert_lock_released(rd):
+    with (rd / "lock").open("r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_cli_invalid_manifest_exits_2_with_problems_on_stderr(make_manifest, repo, tmp_path,
@@ -49,8 +50,11 @@ def test_cli_invalid_manifest_exits_2_with_problems_on_stderr(make_manifest, rep
 
 def test_cli_refuses_second_run_while_locked(make_manifest, repo, tmp_path, capsys):
     m = manifest(make_manifest, repo)
-    lock_by_other(run_dir(repo, m))
-    assert cli.main(["run", "--manifest", str(write(tmp_path, m))]) == 3
+    rd = run_dir(repo, m)
+    rd.mkdir(parents=True)
+    with (rd / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert cli.main(["run", "--manifest", str(write(tmp_path, m))]) == 3
     assert "lock" in capsys.readouterr().err
     assert not (run_dir(repo, m) / "state.json").exists()
 
@@ -60,7 +64,7 @@ def test_cli_run_refuses_existing_run(make_manifest, repo, tmp_path, capsys):
     StateStore(run_dir(repo, m)).init(m, "hash")
     assert cli.main(["run", "--manifest", str(write(tmp_path, m))]) == 2
     assert "run already exists; use resume or clean" in capsys.readouterr().err
-    assert not (run_dir(repo, m) / "lock").exists()
+    assert_lock_released(run_dir(repo, m))
 
 
 def test_cli_resume_rejects_changed_manifest(make_manifest, repo, tmp_path, capsys):
@@ -73,15 +77,16 @@ def test_cli_resume_rejects_changed_manifest(make_manifest, repo, tmp_path, caps
     copy.write_text(json.dumps(m))
     assert cli.main(["resume", "--run-dir", str(rd)]) == 2
     assert "manifest changed" in capsys.readouterr().err
-    assert not (rd / "lock").exists()
+    assert_lock_released(rd)
 
 
 def test_cli_clean_refuses_while_locked(make_manifest, repo, tmp_path, capsys):
     m = manifest(make_manifest, repo)
     rd = run_dir(repo, m)
     StateStore(rd).init(m, "hash")
-    lock_by_other(rd)
-    assert cli.main(["clean", "--run-dir", str(rd)]) == 3
+    with (rd / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert cli.main(["clean", "--run-dir", str(rd)]) == 3
     assert "lock" in capsys.readouterr().err
 
 
@@ -102,7 +107,7 @@ def test_cli_happy_path_run_exits_0_and_prints_report(make_manifest, repo, tmp_p
     assert (rd / cli.MANIFEST_COPY).read_bytes() == write(tmp_path, m).read_bytes()
     st = json.loads((rd / "state.json").read_text())
     assert st["result"] == "complete" and st["final"]["merge"] == "merged"
-    assert not (rd / "lock").exists()
+    assert_lock_released(rd)
     assert "| proven |" in report.read_text()
     assert gitops.git(repo, "show", "main:fT1.txt") == "ok"
     assert git(repo, "status", "--porcelain") == ""  # .lemma/ excluded, tree untouched
@@ -392,7 +397,7 @@ def test_cli_lineup_probes_quota_once_per_cli_and_can_skip(
 def _preflight_manifest(make_manifest, repo, tmp_path):
     # lineup: codex gpt-6.2-astra builder, claude opus test writers, reviewers and lead
     return write(tmp_path, claude_test_writers(make_manifest(
-        repo=str(repo), checks=[{"name": "unit", "cmd": "sh -c true"}])))
+        repo=str(repo), checks=[{"name": "unit", "cmd": "sh -c true", "needs": ["sh"]}])))
 
 
 def test_cli_preflight_clean_and_failing(make_manifest, repo, tmp_path, capsys):

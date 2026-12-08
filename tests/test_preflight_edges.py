@@ -1,53 +1,31 @@
 from __future__ import annotations
 
 import json
+import shlex
 
 import pytest
 
 from lemma.adapters.base import DetectInfo, ModelInfo
-from lemma.preflight import _missing_word, preflight
+from lemma.manifest import validate
+from lemma.preflight import preflight
 
 from test_cli import FIX_DISC, _step, _sub
 from test_preflight import _ck, _disc, _m
 
 
-@pytest.mark.parametrize(("cmd", "missing"), [
-    ("case x in (x|y) case y in z);; (y|q) command -p no-such-inner ;; esac ;; esac",
-     "no-such-inner"),
-    ("case x in x);; y|z) time -p command -pV no-such-lookup ;; esac", None),
-    ('case x in ")"|word) command no-such-case-command ;; esac', "no-such-case-command"),
-    ("case x in x) true; esac && no-such-after-case", "no-such-after-case"),
-    ("command -- no-such-executable", "no-such-executable"),
-    ("true 'unclosed", "true 'unclosed"),
+@pytest.mark.parametrize("needs", [
+    None, "sh", [5], [""], ["/etc/passwd"], ["../outside"], ["bad\0path"],
 ])
-def test_shell_case_and_command_options(tmp_path, cmd, missing):
-    assert _missing_word(cmd, tmp_path, str(tmp_path)) == missing
+def test_invalid_needs_reports_check_index(make_manifest, needs):
+    problems = validate(make_manifest(checks=[{"name": "unit", "cmd": "true", "needs": needs}]))
+    assert len(problems) == 1 and "checks[0].needs" in problems[0]
 
 
-@pytest.mark.parametrize("subject", ["$(uname -s)", "`uname -s`", '$(printf "%s" "in")'])
-@pytest.mark.parametrize("arm", ["first", "later"])
-def test_case_checks_arms_after_substitution_subject(make_manifest, repo, subject, arm):
-    first = "no-such-substitution-command" if arm == "first" else "true"
-    later = "no-such-substitution-command" if arm == "later" else "true"
-    problems = _ck(make_manifest, repo, f"case {subject} in Darwin) {first} ;; Linux) {later} ;; esac")
-    assert len(problems) == 1 and "'no-such-substitution-command'" in problems[0]
-
-
-@pytest.mark.parametrize("cmd", [
-    "case x in x)(no-such-arm-command) ;; esac",
-    "case x in x)>log no-such-arm-command ;; esac",
-    "case x in x) v=$(basename $(pwd));; y) no-such-arm-command ;; esac",
-    "case x in (a) true;;(x) no-such-arm-command ;; esac",
-    "case x in a);;(x) no-such-arm-command ;; esac",
-])
-def test_case_checks_arms_with_adjacent_operators(make_manifest, repo, cmd):
-    problems = _ck(make_manifest, repo, cmd)
-    assert len(problems) == 1 and "'no-such-arm-command'" in problems[0]
-
-
-def test_case_ignores_quoted_operators_in_pattern_and_arguments(tmp_path):
-    cmd = 'case x in "esac"|")"|x) true "));;" filename ;; y) true ;; esac'
-    assert _missing_word(cmd, tmp_path, str(tmp_path)) is None
+def test_syntax_check_never_executes_or_infers_commands(make_manifest, repo):
+    marker = repo / "executed"
+    cmd = 'case "$(touch %s)" in x) unknown-command ;; esac' % shlex.quote(str(marker))
+    assert _ck(make_manifest, repo, cmd, needs=[]) == []
+    assert not marker.exists()
 
 
 def test_degraded_without_an_eligible_family(make_manifest, repo, tmp_path, monkeypatch):

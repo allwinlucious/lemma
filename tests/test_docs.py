@@ -18,6 +18,13 @@ def _read(name):
     return (ROOT / name).read_text(encoding="utf-8")
 
 
+def test_plan_checks_instruct_lead_to_declare_prerequisites():
+    checks = re.search(r"^\d+\. \*\*Checks\*\*:.*", _read("skills/lemma-plan/SKILL.md"), re.M)
+    assert checks, "missing Checks instruction"
+    assert ". Fill `needs` for each check" in checks[0]
+    assert ". Use `[]` for no prerequisites; omitting the field leaves prerequisites unverified." in checks[0]
+
+
 def test_license_is_apache_2():
     text = _read("LICENSE")
     assert "Apache License" in text and "Version 2.0, January 2004" in text
