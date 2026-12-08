@@ -188,7 +188,8 @@ class _Proposer:
             slot = {"cli": m.cli, "model": m.id, "effort": effort(m), "family": m.family,
                     "efforts": list(m.efforts)}
             if m.cli in ("agy", "cursor") and (
-                    not m.efforts or (m.has_bare and slot["effort"] == _CURSOR_BARE_EFFORT)):
+                    not m.efforts or (m.has_bare and slot["effort"] == _CURSOR_BARE_EFFORT
+                                     and _CURSOR_BARE_EFFORT not in m.efforts)):
                 # Preserve the offered ID independently of the slot's effort metadata.
                 slot["bare_model"] = m.id
             slots.append(slot)

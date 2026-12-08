@@ -82,3 +82,22 @@ def test_cursor_without_quota_probe_is_unknown(monkeypatch):
     monkeypatch.setattr(quota, "_agy", probe)
     assert quota.read_quota(None, ["cursor", "agy", "cursor"]) == {"cursor": {}, "agy": reading}
     probe.assert_called_once_with(None)
+
+
+def test_explicit_medium_variant_wins_over_bare_id(fake_path, make_manifest, repo):
+    # Lead fix: when Cursor lists X, X-medium and X-high, a medium slot runs X-medium.
+    run = _m(make_manifest, repo)
+    cursor = get_adapter("cursor")
+    info = _cursor_discovery(fake_path)["cursor"][0]
+    model = cursor.make_model("gpt-5.2", "gpt-5.2", ["low", "medium", "high"])
+    model.has_bare = True
+    claude = get_adapter("claude").make_model("opus", "opus", ["low"])
+    codex = get_adapter("codex").make_model("gpt-6.2-astra", "gpt-6.2-astra", ["high"])
+    config = dict(DEFAULTS, pin={"builder": ["opus"], "reviewer": ["gpt-5.2"]})
+    result = lineup.propose(run["tasks"], run["lead"], [model, claude, codex], {}, config,
+                            lambda cli, role: get_adapter(cli).can_enforce(role),
+                            quota=quota.read_quota(None, ["cursor"]))
+    slot = result["lineup"]["T1"]["reviewers"]["requirements_logic"][0]
+    assert slot["effort"] == "medium"
+    assert "bare_model" not in slot
+    assert cursor.model_id(slot) == "gpt-5.2-medium"
