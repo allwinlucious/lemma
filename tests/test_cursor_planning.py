@@ -49,16 +49,19 @@ def cursor_plan(tmp_path, fake_path, make_manifest, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("pinned", [False, True], ids=["quota", "pin-and-quota"])
-def test_r3_r4_discovered_grok_is_a_read_only_last_resort(cursor_plan, pinned):
+def test_r3_r4_discovered_grok_is_a_sandboxed_last_resort(cursor_plan, pinned):
     found, propose = cursor_plan
     grok, = [m for m in found["cursor"]["models"] if m["id"] == "grok-4.7"]
     assert grok["family"] == "grok"
     assert set(grok["efforts"]) == {"low", "medium", "high", "xhigh"}
 
+    # Keep the builder on GPT so Grok is eligible for the reviewer assertion below.
+    pin = {"builder": ["gpt-6.2-astra"]}
     # Composer is mid-tier while Grok is strong, so this pin must override score order.
     pinned_model = "composer-2.5"
-    user = {"pin": {role: [pinned_model] for role in
-                    ("reviewer", "blind_reviewer")}} if pinned else {}
+    if pinned:
+        pin.update({role: [pinned_model] for role in ("reviewer", "blind_reviewer")})
+    user = {"pin": pin}
     default, _ = propose(user, {})
     assert default["T1"]["reviewers"]["requirements_logic"][0]["model"] == (
         pinned_model if pinned else "grok-4.7")
@@ -66,23 +69,28 @@ def test_r3_r4_discovered_grok_is_a_read_only_last_resort(cursor_plan, pinned):
     lineup, _ = propose(user, {"last_resort_clis": ["cursor"]})
     task = lineup["T1"]
     for slots in task["reviewers"].values():
-        assert {slot["cli"] for slot in slots} == {"codex", "agy", "cursor"}
+        assert {slot["cli"] for slot in slots} == {"agy", "cursor"}
         assert slots[-1]["cli"] == "cursor"
         assert slots[-1]["model"] == (pinned_model if pinned else "grok-4.7")
-    for slots in (task["builder"], task["test_writer"], lineup["_final"]["test_writer"]):
-        assert {slot["cli"] for slot in slots} == {"codex"}
+    assert [task["builder"][0]["cli"], task["builder"][-1]["cli"]] == ["codex", "cursor"]
+    assert {slot["cli"] for slot in task["test_writer"]} == {"cursor"}
+    final_writer = lineup["_final"]["test_writer"]
+    assert [final_writer[0]["cli"], final_writer[-1]["cli"]] == ["codex", "cursor"]
 
 
 def test_r3_r5_lineup_combines_last_resorts_and_reports_forced_choices(cursor_plan):
     _, propose = cursor_plan
-    lineup, _ = propose({"last_resort_clis": ["cursor"]}, {"last_resort_clis": ["agy"]})
-    for slots in lineup["T1"]["reviewers"].values():
-        assert slots[0]["cli"] == "codex"
+    lineup, notes = propose({"last_resort_clis": ["cursor"]}, {"last_resort_clis": ["agy"]})
+    for persona, slots in lineup["T1"]["reviewers"].items():
+        role = "blind_reviewer" if persona == "robustness_blind" else "reviewer"
+        assert {slot["cli"] for slot in slots} == {"agy", "cursor"}
+        assert f"{slots[0]['cli']} used as last resort for {role}" in notes
 
     lineup, notes = propose({"last_resort_clis": ["cursor", "codex"]},
                             {"last_resort_clis": ["agy"]})
     for role in ("builder", "test_writer"):
-        assert f"codex used as last resort for {role}" in notes
+        slots = lineup["T1"][role]
+        assert f"{slots[0]['cli']} used as last resort for {role}" in notes
     for persona, slots in lineup["T1"]["reviewers"].items():
         role = "blind_reviewer" if persona == "robustness_blind" else "reviewer"
         assert f"{slots[0]['cli']} used as last resort for {role}" in notes
