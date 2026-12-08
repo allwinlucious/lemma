@@ -118,7 +118,7 @@ def _missing_word(cmd: str, repo: Path, path: Optional[str]) -> Optional[str]:
     return None
 
 
-def _edit_families(discovered: dict, repo: Path) -> set:
+def _edit_families(discovered: dict, repo: Path, table: List[dict]) -> set:
     """Families with signed-in, non-banned models whose CLI can enforce builder."""
     cfg, _ = load_config(repo)
     banned_models = set(cfg.get("ban_models") or [])
@@ -128,9 +128,12 @@ def _edit_families(discovered: dict, repo: Path) -> set:
         if not (info.installed and info.signed_in and get_adapter(cli).can_enforce("builder")):
             continue
         for m in models:
-            if m.family and m.family not in banned_fams \
-                    and m.id not in banned_models and m.base not in banned_models:
-                fams.add(m.family)
+            if m.id in banned_models or m.base in banned_models:
+                continue
+            classified = classify(m.base, table) if not m.family else None
+            family = classified[0] if classified else m.family
+            if family and family not in banned_fams:
+                fams.add(family)
     return fams
 
 
@@ -185,7 +188,7 @@ def preflight(manifest: dict, sup, discovered: Optional[dict] = None) -> List[st
             problems.append("base branch %s does not exist" % manifest["base_branch"])
 
     if manifest.get("degraded"):
-        editors = _edit_families(discovered, repo)
+        editors = _edit_families(discovered, repo, table)
         if len(editors) >= 2:
             problems.append("run is marked degraded but these families can write independently: "
                             "%s. Re-run the lineup" % ", ".join(sorted(editors)))
