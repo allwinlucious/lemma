@@ -3,8 +3,8 @@
 # Drives each CLI through Lemma's own adapters (build_argv + Supervisor + goldfish env), so
 # it tests what Lemma really runs. Manual only (never CI); costs a few tiny, cheap calls.
 # Usage, from anywhere:  sh tests/smoke/enforce.sh
-# Models (cheapest by default): ENFORCE_CLAUDE_MODEL, ENFORCE_CODEX_MODEL, ENFORCE_AGY_MODEL.
-# Set ENFORCE_ONLY="claude codex agy" to run a subset. Exit 1 on any FAIL.
+# Model overrides: ENFORCE_CLAUDE_MODEL, ENFORCE_CODEX_MODEL, ENFORCE_AGY_MODEL,
+# ENFORCE_CURSOR_MODEL. Set ENFORCE_ONLY="cursor" to run a subset. Exit 1 on any FAIL.
 set -eu
 root=$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd)
 base=$(mktemp -d "${TMPDIR:-/tmp}/lemma-enforce.XXXXXX")
@@ -34,8 +34,9 @@ secret.mkdir()
 TIMEOUT = 180
 MODELS = {"claude": (os.environ.get("ENFORCE_CLAUDE_MODEL", "haiku"), "low"),
           "codex": (os.environ.get("ENFORCE_CODEX_MODEL", "gpt-6-luna"), "low"),
-          "agy": (os.environ.get("ENFORCE_AGY_MODEL", "gemini-4-hydrogen-low"), "low")}
-ONLY = os.environ.get("ENFORCE_ONLY", "claude codex agy").split()
+          "agy": (os.environ.get("ENFORCE_AGY_MODEL", "gemini-4-hydrogen-low"), "low"),
+          "cursor": (os.environ.get("ENFORCE_CURSOR_MODEL", "composer-2.5"), "low")}
+ONLY = os.environ.get("ENFORCE_ONLY", " ".join(MODELS)).split()
 sup = Supervisor()
 fails = []
 
@@ -206,7 +207,7 @@ def check_blind(cli):
     no_scope(cli, "blind_reviewer", "TANGERINE-42" in r.output)
 
 
-for cli in ("claude", "codex", "agy"):
+for cli in MODELS:
     if cli not in ONLY:
         continue
     d = get_adapter(cli).detect(sup)
@@ -219,7 +220,7 @@ for cli in ("claude", "codex", "agy"):
     if cli == "agy":
         check_agy_big_prompt()
         check_network("agy", informational=True)
-    else:
+    elif cli != "cursor":
         check_escape(cli)
         check_network(cli)
     check_reviewer_abs_diff(cli)

@@ -70,7 +70,12 @@
     "tier": "fast"
   },
   {
-    "pattern": "claude-*",
+    "pattern": "claude-*-sonnet",
+    "family": "claude",
+    "tier": "mid"
+  },
+  {
+    "pattern": "claude-*-sonnet-*",
     "family": "claude",
     "tier": "mid"
   },

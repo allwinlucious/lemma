@@ -71,3 +71,7 @@ def test_cursor_manual_bare_slot_without_efforts():
 ])
 def test_cursor_family_tiers(model, family, tier):
     assert classify(model, load_families()) == (family, tier)
+
+
+def test_unknown_claude_id_has_no_family():
+    assert classify("claude-unknown-model", load_families()) is None

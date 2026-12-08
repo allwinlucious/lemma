@@ -294,3 +294,25 @@ def test_agy_unoffered_effort_reported(make_manifest, repo):
     slot["effort"] = "xhigh"
     p = preflight(m, None, d)
     assert any("gemini-4-neon" in x and "xhigh" in x for x in p), p
+
+
+@pytest.mark.parametrize("model, family, effort, metadata, missing", [
+    ("grok-4.7", "grok", "max", {"efforts": ["low", "high"]}, "grok-4.7-max"),
+    ("grok-4.7", "grok", "high", {}, "grok-4.7"),
+    ("grok-4.7-high", "grok", "low", {"efforts": ["low", "high"]}, None),
+    ("gpt-5.2", "gpt", "high", {}, None),
+])
+def test_cursor_preflight_checks_invoked_model(make_manifest, repo, model, family, effort,
+                                              metadata, missing):
+    m = _m(make_manifest, repo)
+    m["lineup"]["T1"]["reviewers"]["tests_ci"] = [
+        dict(cli="cursor", model=model, family=family, effort=effort, **metadata)]
+    d = _disc()
+    d["cursor"] = (DetectInfo(True, "1", True), [
+        ModelInfo("grok-4.7", "cursor", "grok", "strong", "grok-4.7", ["low", "high"]),
+        ModelInfo("grok-4.5", "cursor", "grok", "mid", "grok-4.5", ["max"]),
+        _mi("cursor", "gpt-5.2"),
+    ])
+    expected = ["task T1, reviewer (cursor/%s): model %s is not offered by cursor"
+                % (model, missing)] if missing else []
+    assert preflight(m, None, d) == expected

@@ -5,6 +5,7 @@ import pytest
 
 from lemma.adapters import get_adapter
 from lemma.envpolicy import _load, check_env, goldfish_env
+from lemma.manifest import CLIS
 from lemma.proc import Supervisor
 
 SLOT = {"cli": "claude", "model": "m", "effort": "low", "family": "claude"}
@@ -32,7 +33,7 @@ def test_goldfish_env_drops_provider_switches(cli, blocked):
     assert set(blocked).isdisjoint(_load()[cli])
 
 
-@pytest.mark.parametrize("cli", ["claude", "codex", "agy"])
+@pytest.mark.parametrize("cli", CLIS)
 def test_proxy_and_ca_reach_every_cli(cli):
     """R12: Each CLI gets proxy and CA settings, with provider variables withheld."""
     expected = {"HTTPS_PROXY": "http://proxy.example.invalid:8080", "no_proxy": "localhost,127.0.0.1",
@@ -43,7 +44,7 @@ def test_proxy_and_ca_reach_every_cli(cli):
     assert goldfish_env(cli, {**expected, **provider}) == expected
 
 
-@pytest.mark.parametrize("cli", ["claude", "codex", "agy"])
+@pytest.mark.parametrize("cli", CLIS)
 def test_proxy_with_userinfo_not_forwarded(cli):
     """R1: Forward credential-free proxy settings to each CLI."""
     names = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")

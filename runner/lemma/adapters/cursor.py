@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+# cursor-agent --help (2026.12.04-3564be9) identifies --mode ask as its read-only mode.
 import re
 
+from lemma.adapters.agy import BIG_PROMPT
 from lemma.adapters.base import Adapter
 
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -17,16 +19,23 @@ class CursorAdapter(Adapter):
         return {"read_only": True, "worktree_edits": False,
                 "network_off": False, "per_run_grants": True}
 
-    def argv(self, role, slot, cwd, prompt, out_file, timeout_s, read_dirs=()):
+    @staticmethod
+    def model_id(slot):
         model = slot["model"]
         if model != slot.get("bare_model") and slot.get("efforts", []):
-            model = "%s-%s" % (_SUFFIX.sub("", model), slot["effort"])
-        argv = [self.binary, "-p", "--output-format", "text", "--model", model,
+            return "%s-%s" % (_SUFFIX.sub("", model), slot["effort"])
+        return model
+
+    def argv(self, role, slot, cwd, prompt, out_file, timeout_s, read_dirs=()):
+        argv = [self.binary, "-p", "--output-format", "text", "--model", self.model_id(slot),
                 "--mode", "ask", "--trust", "--workspace", str(cwd)]
         if role != "blind_reviewer":
             for directory in read_dirs:
                 argv.extend(["--add-dir", str(directory)])
-        argv.append(prompt)
+        # Without a positional prompt, Cursor reads stdin, avoiding the OS argv limit.
+        if len(prompt.encode("utf-8")) > BIG_PROMPT:
+            return argv, prompt
+        argv.extend(["--", prompt])
         return argv, None
 
     def _list(self, sup):
