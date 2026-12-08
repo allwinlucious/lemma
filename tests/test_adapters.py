@@ -603,6 +603,8 @@ def test_cursor_edit_roles_use_sandbox_not_ask_mode():
 def test_cursor_edit_contract_is_covered_by_host_smoke():
     root = Path(__file__).resolve().parent.parent
     script = (root / "tests/smoke/enforce.sh").read_text(encoding="utf-8")
+    models = script.split("MODELS =", 1)[1].split("ONLY =", 1)[0]
+    assert '"cursor":' in models, "the smoke matrix must include Cursor"
     loop = script.rsplit("for cli in MODELS:", 1)[1]
     assert "cursor" not in loop.lower(), "the smoke loop must not special-case Cursor"
     assert 'else:\n        check_escape(cli)\n        check_network(cli)' in loop
@@ -612,7 +614,7 @@ def test_cursor_edit_contract_is_covered_by_host_smoke():
     cursor_rows = []
     for line in results.splitlines():
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) == 3 and cells[0].startswith("cursor "):
+        if len(cells) == 3 and cells[0].partition(" ")[0] in ("cursor", "cursor-agent"):
             cursor_rows.append((cells[1], cells[2]))
     for check in ("builder write outside worktree", "builder edit inside worktree",
                   "builder temp files", "builder network"):
