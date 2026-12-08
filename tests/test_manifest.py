@@ -75,10 +75,6 @@ def test_test_writer_same_family_as_builder_rejected(make_manifest):
     assert has(validate(m), "independence")
 
 
-def test_remote_mode_not_supported_yet(make_manifest):
-    assert has(validate(make_manifest(mode="remote")), "remote")
-
-
 def test_task_order_is_topological_and_stable(make_manifest):
     m = make_manifest(tasks=[task("T1"), task("T2", ["T1"]), task("T3")])
     assert task_order(m) == ["T1", "T2", "T3"]
@@ -273,3 +269,74 @@ def test_degraded_skips_independence_and_must_be_bool(make_manifest):
     assert has(validate(m), "independence")
     m["degraded"] = "yes"
     assert has(validate(m), "degraded")
+
+
+# --- Plan 3: remote mode (R2) ---
+
+REMOTE = {"name": "origin", "provider": "github"}
+CI = {"wait_timeout_s": 600, "poll_s": 15, "owned": True, "stages": ["lint", "test"]}
+
+
+@pytest.mark.parametrize("provider", ["github", "gitlab"])
+@pytest.mark.parametrize("ci", [None, {}, CI, {"owned": False},
+                                {"wait_timeout_s": 60, "poll_s": 5}])
+def test_remote_mode_valid(make_manifest, provider, ci):
+    """R2: both providers; `ci` and each of its keys are optional; the minimums are allowed."""
+    extra = {} if ci is None else {"ci": ci}
+    m = make_manifest(mode="remote", remote={"name": "upstream", "provider": provider}, **extra)
+    assert validate(m) == []
+
+
+def test_remote_mode_loads_from_file(tmp_path, make_manifest):
+    """R2: a remote manifest passes load_manifest."""
+    import json
+    p = tmp_path / "run.json"
+    p.write_text(json.dumps(make_manifest(mode="remote", remote=REMOTE, ci=CI)))
+    loaded = load_manifest(p)
+    assert (loaded["mode"], loaded["remote"], loaded["ci"]) == ("remote", REMOTE, CI)
+
+
+def test_unknown_mode_still_rejected(make_manifest):
+    """R2: only local and remote are modes."""
+    assert has(validate(make_manifest(mode="cloud", remote=REMOTE)), "mode", "cloud")
+
+
+@pytest.mark.parametrize("extra", [
+    {},
+    {"remote": None},
+    {"remote": "origin"},
+    {"remote": []},
+    {"remote": {}},
+    {"remote": {"provider": "github"}},
+    {"remote": {"name": "", "provider": "github"}},
+    {"remote": {"name": 5, "provider": "github"}},
+    {"remote": {"name": "origin"}},
+    {"remote": {"name": "origin", "provider": "bitbucket"}},
+    {"remote": {"name": "origin", "provider": ["github"]}},
+])
+def test_remote_requires_remote_block(make_manifest, extra):
+    """R2: remote mode needs remote.name (a string) and remote.provider (github|gitlab)."""
+    problems = validate(make_manifest(mode="remote", **extra))
+    assert has(problems, "remote"), problems
+    assert not has(problems, "not supported"), problems
+
+
+@pytest.mark.parametrize("key,value", [
+    ("wait_timeout_s", 59), ("wait_timeout_s", 0), ("wait_timeout_s", "600"),
+    ("wait_timeout_s", 600.0), ("wait_timeout_s", True), ("wait_timeout_s", None),
+    ("poll_s", 4), ("poll_s", -5), ("poll_s", "15"), ("poll_s", 15.0), ("poll_s", True),
+    ("poll_s", None),
+    ("owned", "yes"), ("owned", 1),
+    ("stages", "test"), ("stages", [1]), ("stages", ["test", None]), ("stages", {"test": 1}),
+])
+def test_ci_limits_validated(make_manifest, key, value):
+    """R2: wait_timeout_s int >= 60, poll_s int >= 5, owned bool, stages list of strings."""
+    problems = validate(make_manifest(mode="remote", remote=REMOTE, ci={key: value}))
+    assert has(problems, "ci", key), problems
+
+
+@pytest.mark.parametrize("ci", [[], "owned", 5])
+def test_ci_must_be_object(make_manifest, ci):
+    """R2: a `ci` that is not an object is a problem, not a crash."""
+    problems = validate(make_manifest(mode="remote", remote=REMOTE, ci=ci))
+    assert has(problems, "ci", "object"), problems
