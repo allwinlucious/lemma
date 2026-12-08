@@ -1,6 +1,8 @@
 """Per-task pipeline: acceptance tests, build, checks, cross-family review, fix loop, merge."""
 from __future__ import annotations
 
+import errno
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -8,7 +10,7 @@ from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 from . import NAME, gitops
 from .adapters.base import GOLDFISH_TMP, RunResult, RunStatus
-from .envpolicy import check_env
+from .envpolicy import check_env_with_notice
 from .manifest import limits
 from .prompts import persona_text, render
 from .slots import SlotsExhausted, call_with_fallback
@@ -45,6 +47,55 @@ def task_wt(manifest: dict, task_id: str) -> Path:
 
 def _bullets(items: List[str]) -> str:
     return "\n".join("- %s" % i for i in items) or "(none)"
+
+
+def _remove_check_tree(tmp: Path) -> str:
+    errors = []
+    error_count = 0
+    retried = set()
+
+    def record_error(name, exc):
+        nonlocal error_count
+        error_count += 1
+        if len(errors) < 5:
+            errors.append("%s: %s" % (name, exc))
+
+    def make_writable(path):
+        if os.chmod in os.supports_follow_symlinks:
+            os.chmod(path, 0o700, follow_symlinks=False)
+        elif not path.is_symlink():
+            os.chmod(path, 0o700)
+
+    def onerror(func, name, exc_info):
+        exc = exc_info[1]
+        operation = (func, name)
+        if isinstance(exc, PermissionError) and operation not in retried:
+            retried.add(operation)
+            path = Path(name)
+            try:
+                # Unlinking a file needs write permission on its parent.
+                if path != tmp:
+                    make_writable(path.parent)
+                if func in (os.unlink, os.rmdir):
+                    func(name)
+                elif func in (os.open, os.scandir, os.lstat):
+                    make_writable(path)
+                    shutil.rmtree(name, onerror=onerror)
+                else:
+                    raise exc
+                return
+            except Exception as retry_exc:
+                exc = retry_exc
+        if not isinstance(exc, FileNotFoundError):
+            record_error(name, exc)
+
+    try:
+        shutil.rmtree(str(tmp), onerror=onerror)
+    except Exception as exc:
+        record_error(tmp, exc)
+    if error_count > len(errors):
+        errors.append("%d more cleanup errors" % (error_count - len(errors)))
+    return "\n".join(errors)
 
 
 class TaskPipeline:
@@ -125,24 +176,48 @@ class TaskPipeline:
         text = {r["id"]: r.get("text", "") for r in self.m.get("requirements", [])}
         return _bullets(["%s: %s" % (r, text.get(r, "")) for r in task.get("requirements", [])])
 
-    def _checks(self, wt: Path) -> Tuple[bool, str]:
-        """Run the checks in wt. They run generated code as the user, so they get the user's
-        environment minus secret-looking variables, and TMPDIR inside the worktree's
-        excluded temp dir (removed afterwards when this created it)."""
+    def _checks(self, wt: Path, task_id: str = FINAL) -> Tuple[bool, str]:
+        """Run one batch with a filtered environment and its own private TMPDIR."""
         failures = []
-        tmp = Path(wt) / GOLDFISH_TMP
-        made = not tmp.exists()
-        if made:
-            tmp.mkdir()
+        root = Path(wt) / GOLDFISH_TMP
+        made = False
+        tmp = None
         try:
-            env = check_env(str(tmp))
+            try:
+                try:
+                    root.mkdir(mode=0o700)
+                    made = True
+                except FileExistsError:
+                    if root.is_symlink() or not root.is_dir():
+                        raise OSError("temporary path must be a real directory") from None
+                tmp = tempfile.mkdtemp(prefix="check-", dir=root)
+            except OSError as exc:
+                message = "cannot create check directory under %s: %s" % (root, exc)
+                if task_id != FINAL:
+                    raise _TaskFailed(message) from exc
+                return False, message
+            env, notice = check_env_with_notice(tmp)
+            if notice:
+                self.store.log(task_id, notice)
             for c in self.m["checks"]:
                 r = self.sup.shell(c["cmd"], wt, self.timeout, env=env)
                 if r.exit_code != 0 or r.timed_out:
                     failures.append("$ %s\n%s\n%s" % (c["cmd"], r.stdout, r.stderr))
         finally:
+            if tmp is not None:
+                cleanup_error = _remove_check_tree(Path(tmp))
+                if cleanup_error:
+                    self.store.log(task_id, "could not remove check directory %s: %s"
+                                   % (tmp, cleanup_error))
             if made:
-                shutil.rmtree(str(tmp), ignore_errors=True)
+                try:
+                    root.rmdir()
+                except Exception as exc:
+                    if not isinstance(exc, OSError) or exc.errno not in (
+                            errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+                        self.store.log(task_id, "could not remove check root %s: %s" % (root, exc))
+        if failures and notice:
+            failures.insert(0, notice)
         return not failures, "\n".join(failures)
 
     def _take_submission(self, wt: Path, tdir: Path, n: int) -> str:
@@ -211,7 +286,7 @@ class TaskPipeline:
         self.store.set_task(tid, acceptance_files=acc)
         if not acc:
             raise _TaskFailed("test-writer produced no acceptance tests")
-        early = self._checks(wt)[0]
+        early = self._checks(wt, tid)[0]
         self.store.set_task(tid, acc_passed_early=early)  # then a pass proves nothing
         if early:
             self._note(tid, "acceptance tests passed before implementation")
@@ -230,7 +305,7 @@ class TaskPipeline:
         while True:
             # 3. checking, 4. in_review
             self.store.set_task(tid, state="checking")
-            green, findings = self._checks(wt)
+            green, findings = self._checks(wt, tid)
             if green:
                 self.store.set_task(tid, state="in_review")
                 tag = "%d" % rounds if not rebases else "%d.rebase%d" % (rounds, rebases)
