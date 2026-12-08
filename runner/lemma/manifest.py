@@ -49,6 +49,30 @@ def _check_limits(data, problems):
             problems.append("limits.%s must be an integer >= %d" % (k, low))
 
 
+def _check_remote(data, problems):
+    remote = data.get("remote")
+    if not isinstance(remote, dict):
+        problems.append("remote must be an object")
+    else:
+        name = remote.get("name")
+        if not isinstance(name, str) or not name or "\0" in name:
+            problems.append("remote.name must be a non-empty Git remote name")
+        if remote.get("provider") not in ("github", "gitlab"):
+            problems.append("remote.provider must be github or gitlab")
+
+    ci = data.get("ci", {})
+    if not isinstance(ci, dict):
+        problems.append("ci must be an object")
+        return
+    for key, low in (("wait_timeout_s", 60), ("poll_s", 5)):
+        value = ci.get(key, low)
+        if type(value) is not int or value < low:
+            problems.append("ci.%s must be an integer >= %d" % (key, low))
+    if not isinstance(ci.get("owned", False), bool):
+        problems.append("ci.owned must be true or false")
+    _strs("ci.stages", ci.get("stages", []), problems)
+
+
 def _slot_list(label, slots, problems):
     """Check a fallback list of slots; return its valid slots."""
     if not isinstance(slots, list) or not slots:
@@ -156,8 +180,11 @@ def validate(data):
     problems = []
     if data.get("schema") != 1:
         problems.append("schema must be 1")
-    if data.get("mode") != "local":
-        problems.append("mode %r not supported (remote mode is not supported yet)" % data.get("mode"))
+    mode = data.get("mode")
+    if mode == "remote":
+        _check_remote(data, problems)
+    elif mode != "local":
+        problems.append("mode %r not supported (expected local or remote)" % mode)
     for key in ("run_id", "repo", "base_branch"):
         if not data.get(key):
             problems.append("%s is required" % key)
