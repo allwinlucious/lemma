@@ -40,6 +40,11 @@
     "tier": "fast"
   },
   {
+    "pattern": "claude-*",
+    "family": "claude",
+    "tier": "mid"
+  },
+  {
     "pattern": "gemini-*-argon",
     "family": "gemini",
     "tier": "strong"
@@ -102,6 +107,31 @@
   {
     "pattern": "gpt-*",
     "family": "gpt",
+    "tier": "mid"
+  },
+  {
+    "pattern": "grok-4.7*",
+    "family": "grok",
+    "tier": "strong"
+  },
+  {
+    "pattern": "cursor-grok-4.7*",
+    "family": "grok",
+    "tier": "strong"
+  },
+  {
+    "pattern": "grok-*",
+    "family": "grok",
+    "tier": "mid"
+  },
+  {
+    "pattern": "cursor-grok-*",
+    "family": "grok",
+    "tier": "mid"
+  },
+  {
+    "pattern": "composer-*",
+    "family": "cursor",
     "tier": "mid"
   }
 ]

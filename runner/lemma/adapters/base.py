@@ -128,6 +128,7 @@ def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
 
 class Adapter:
     cli = ""
+    binary = ""
 
     def capabilities(self) -> dict:
         """What this CLI can enforce: read_only, worktree_edits, network_off, per_run_grants."""
@@ -186,7 +187,7 @@ class Adapter:
 
     def detect(self, sup: Supervisor) -> DetectInfo:
         try:
-            r = self.probe(sup, [self.cli, "--version"])
+            r = self.probe(sup, [self.binary or self.cli, "--version"])
         except OSError:
             return DetectInfo(False, "", False)
         if r.exit_code != 0:
