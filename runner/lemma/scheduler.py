@@ -5,6 +5,7 @@ passed gate and a done final merge are not repeated, existing worktrees are reus
 """
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from . import NAME, gitops
@@ -12,6 +13,12 @@ from .manifest import task_order
 from .pipeline import (EXCLUDE, FINAL, SUBMISSION, SlotsExhausted, TaskPipeline, _bullets,
                        paths)
 from .prompts import render
+
+
+def _test_path(path: str) -> bool:
+    name = Path(path).name
+    return path.startswith(("tests/", "test/")) or any(
+        fnmatchcase(name, pattern) for pattern in ("test_*.py", "*_test.*", "*.test.*", "*.spec.*"))
 
 
 class Scheduler:
@@ -97,8 +104,9 @@ class Scheduler:
         prompt = render("integration_test_writer",
                         integration_test_spec=self.m.get("integration_test_spec", ""),
                         requirements=reqs, tasks=tasks)
-        self._set_final(state="running")
-        before = gitops.head(self.run_wt, "HEAD")
+        # A retry must not treat a previous writer's rejected files as reviewed code.
+        before = self.store.load()["final"].get("base_sha") or gitops.head(self.run_wt, "HEAD")
+        self._set_final(state="running", base_sha=before)
         try:
             self.pipe.call_slot(FINAL, "test_writer", None, self.m["lineup"][FINAL]["test_writer"],
                                 self.run_wt, prompt, self.m["lead"]["family"])
@@ -108,21 +116,22 @@ class Scheduler:
             return False
         if (self.run_wt / SUBMISSION).exists():
             (self.run_wt / SUBMISSION).unlink()
-        committed = gitops.commit_all(self.run_wt, "%s(final): integration tests" % NAME,
-                                      EXCLUDE)
-        if committed is None and self.m.get("integration_test_spec"):
+        gitops.commit_all(self.run_wt, "%s(final): integration tests" % NAME, EXCLUDE)
+        status = gitops.git(self.run_wt, "diff", "--no-renames", "--name-status", "-z",
+                            "%s..HEAD" % before)
+        if not status and self.m.get("integration_test_spec"):
             report.write_text("no integration tests written\n", encoding="utf-8")
             self._set_final(state="failed")
             self.store.log(FINAL, "final gate failed: no integration tests written")
             return False
-        status = gitops.git(self.run_wt, "diff", "--name-status", "%s..HEAD" % before)
-        changed = "files changed by the integration test-writer:\n%s\n\n" % (status or "(none)")
-        touched = [l for l in status.splitlines() if l and not l.startswith("A")]
-        if touched:  # only new test files are allowed: edits to existing ones go unreviewed
-            report.write_text(changed + "existing files modified or deleted (not allowed):\n%s\n"
-                              % "\n".join(touched), encoding="utf-8")
+        fields = status.split("\0")
+        changes = list(zip(fields[::2], fields[1::2]))
+        listing = "\n".join("%s\t%s" % entry for entry in changes)
+        changed = "files changed by the integration test-writer:\n%s\n\n" % (listing or "(none)")
+        if any(kind != "A" or not _test_path(path) for kind, path in changes):
+            report.write_text(changed + "only additions to test paths are allowed\n", encoding="utf-8")
             self._set_final(state="failed")
-            self.store.log(FINAL, "final gate failed: test-writer changed existing files")
+            self.store.log(FINAL, "final gate failed: test-writer changed files outside its scope")
             return False
         green, output = self.pipe._checks(self.run_wt)
         report.write_text(changed + (output if not green else "all checks passed") + "\n",

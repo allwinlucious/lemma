@@ -11,7 +11,7 @@ import pytest
 
 from lemma import cli, gitops
 
-from test_cli import assert_lock_released
+from test_cli import approve, assert_lock_released
 from test_scheduler import AGY, CHECK, CLAUDE, CODEX, git
 
 SCENARIOS = Path(__file__).parent / "scenarios"
@@ -32,8 +32,8 @@ def manifest(make_manifest, repo, tasks, **kw):
         tasks=[{"id": tid, "title": tid, "depends_on": deps, "requirements": [req],
                 "risk": "routine", "brief": "make it ok", "test_spec": "spec",
                 "panel": ["requirements_logic"]} for tid, req, deps in tasks],
-        lineup=dict({tid: {"test_writer": [AGY], "builder": [CODEX],
-                           "reviewers": {"requirements_logic": [CLAUDE]}}
+        lineup=dict({tid: {"test_writer": [CLAUDE], "builder": [CODEX],
+                           "reviewers": {"requirements_logic": [AGY]}}
                      for tid, _, _ in tasks}, _final={"test_writer": [CODEX]}),
         **kw)
 
@@ -45,9 +45,8 @@ class E2E:
         self.env = dict(os.environ, LEMMA_BACKOFF_S="0",
                         PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]))
         self.use(steps)
-        self.manifest_path = tmp_path / "run.json"
-        self.manifest_path.write_text(json.dumps(m))
-        self.run_dir = repo / ".lemma" / "runs" / m["run_id"]
+        self.manifest_path = approve(repo, m)
+        self.run_dir = self.manifest_path.parent
 
     def use(self, steps):
         """Point the fake CLIs at a fresh scenario (step counters reset)."""

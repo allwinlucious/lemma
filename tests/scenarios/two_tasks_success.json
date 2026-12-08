@@ -1,6 +1,6 @@
 [
   {
-    "cli": "agy",
+    "cli": "claude",
     "write": {
       "tests/acc_T1.sh": "grep -q ok fT1.txt 2>/dev/null || { echo \"ACC-FAIL T1\"; exit 1; }\n"
     },
@@ -14,11 +14,11 @@
     "stdout": "built"
   },
   {
-    "cli": "claude",
+    "cli": "agy",
     "stdout": "fine\nVERDICT: APPROVE\n"
   },
   {
-    "cli": "agy",
+    "cli": "claude",
     "write": {
       "tests/acc_T2.sh": "grep -q ok fT2.txt 2>/dev/null || { echo \"ACC-FAIL T2\"; exit 1; }\n"
     },
@@ -32,7 +32,7 @@
     "stdout": "built"
   },
   {
-    "cli": "claude",
+    "cli": "agy",
     "stdout": "fine\nVERDICT: APPROVE\n"
   },
   {

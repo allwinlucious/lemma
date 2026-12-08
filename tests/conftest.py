@@ -24,7 +24,7 @@ _DEFAULT_MANIFEST = {
     "base_branch": "main",
     "mode": "local",
     "merge": "auto",
-    "limits": {"task_rounds": 2, "run_repairs": 2, "verdict_retries": 1, "goldfish_timeout_s": 1800},
+    "limits": {"task_rounds": 2, "verdict_retries": 1, "goldfish_timeout_s": 1800},
     "lead": _slot("claude", "opus", "high", "claude"),
     "ponytail": True,
     "requirements": [{"id": "R1", "text": "demo requirement"}],
@@ -61,21 +61,17 @@ def make_manifest():
 # --- fake CLI fixture (Task 6) ---
 
 @pytest.fixture
-def fake_path(tmp_path):
+def fake_path(tmp_path_factory):
     import os
     import stat
 
     fake = Path(__file__).parent / "fakes" / "fakecli.py"
 
     def factory(scenario):
-        bindir = tmp_path / "fakebin"
-        bindir.mkdir(exist_ok=True)
-        scen = tmp_path / "scenario.json"
+        bindir = tmp_path_factory.mktemp("fakebin")
+        scen = bindir / "scenario.json"
         scen.write_text(json.dumps(scenario))
-        idx = Path(str(scen) + ".idx")  # fresh step counter per scenario
-        if idx.exists():
-            idx.unlink()
-        log = tmp_path / "fake.log"
+        log = bindir / "fake.log"
         # control vars are baked into the shim: goldfish envs are allowlisted and drop them
         for name in ("claude", "codex", "agy", "cursor-agent"):
             shim = bindir / name

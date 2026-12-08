@@ -27,9 +27,11 @@ git -C "$repo" add -A
 git -C "$repo" commit -q -m init
 
 run_id="smoke-$(date +%Y%m%d%H%M%S)"
-manifest="$dir/run.json"
+mkdir -p "$repo/.lemma/runs/$run_id"
+manifest="$repo/.lemma/runs/$run_id/run.json"
 python3 - "$manifest" "$repo" "$run_id" "$CODEX_MODEL" "$AGY_MODEL" "$CLAUDE_MODEL" <<'PY'
-import json, sys
+import hashlib, json, sys
+from pathlib import Path
 path, repo, run_id, codex, agy, claude = sys.argv[1:]
 
 def slot(cli, model, family):
@@ -39,7 +41,7 @@ shell_tests = 'set -e; for f in tests/test_*.sh; do [ -e "$f" ] || continue; sh 
 m = {
     "schema": 1, "run_id": run_id, "repo": repo, "base_branch": "main",
     "mode": "local", "merge": "auto",
-    "limits": {"task_rounds": 2, "run_repairs": 2, "verdict_retries": 1,
+    "limits": {"task_rounds": 2, "verdict_retries": 1,
                "goldfish_timeout_s": 900},
     "lead": slot("claude", claude, "claude"),
     "ponytail": True,
@@ -67,8 +69,9 @@ m = {
         "_final": {"test_writer": [slot("codex", codex, "gpt")]},
     },
 }
-with open(path, "w") as f:
-    json.dump(m, f, indent=2)
+raw = json.dumps(m, indent=2).encode("utf-8")
+Path(path).write_bytes(raw)
+Path(path).with_name("approved.sha256").write_text(hashlib.sha256(raw).hexdigest() + "\n")
 PY
 
 echo "smoke: repo $repo, run $run_id"

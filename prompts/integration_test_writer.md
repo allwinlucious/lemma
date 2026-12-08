@@ -16,5 +16,5 @@ $tasks
 4. Run them. They must pass when the plan is implemented correctly; if one fails, check whether the test or the code is wrong, and keep the test if the code is wrong.
 
 ## Rules
-- Write tests ONLY: do not change non-test code. Small test helpers and fixtures are fine.
+- Add files only. Put tests, helpers and fixtures under `tests/` or `test/`. Elsewhere, test filenames must match `test_*.py`, `*_test.*`, `*.test.*` or `*.spec.*`.
 - Do not commit; do not push. Do not write a work submission file.
