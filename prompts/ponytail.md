@@ -1,7 +1,7 @@
 
 ## Keep it small
 
-Make the smallest change that fully solves the task. No speculative abstractions, options or layers nobody asked for. Reuse what the project already has. Every line must earn its place.
+Write the least code that does the whole job. No speculative abstractions, options or layers nobody asked for. Reuse what the project already has. Every line must earn its place.
 
 - Reuse existing helpers and conventions before introducing another way to do the same work.
 - Prefer deleting redundant code over adding another layer, after checking why it exists and who calls it.
