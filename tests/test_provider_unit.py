@@ -62,7 +62,9 @@ def mr(**overrides):
 
 
 @pytest.mark.parametrize("already_exists", [False, True])
-def test_gitlab_reuses_project_mr_after_create(tmp_path, already_exists):
+@pytest.mark.parametrize(("body", "description"), [("Some\nbody\n", "Some\nbody\n"),
+                                                    ("-", "-\n"), ("", "")])
+def test_gitlab_reuses_project_mr_after_create(tmp_path, already_exists, body, description):
     query = "42/merge_requests?state=opened&source_branch=task&scope=all"
     unrelated = dict(mr(), iid=8, source_project_id=43)
     lookup = api(query, "--paginate", "--output", "ndjson", stdout=json.dumps(unrelated))
@@ -72,13 +74,13 @@ def test_gitlab_reuses_project_mr_after_create(tmp_path, already_exists):
     remote, sup = gitlab(
         tmp_path, project, lookup,
         lab("mr", "create", "--source-branch=task", "--target-branch=main", "--title=Title",
-            "--description-file", "-", "--yes", stdin="Some\nbody\n",
+            f"--description={description}", "--yes",
             code=int(already_exists), stderr="Another open merge request already exists"
             if already_exists else ""),
         project, found, project, found, lab("mr", "close", "7"),
     )
     opened = {"number": 7, "url": mr()["web_url"], "head_sha": HEAD, "state": "open"}
-    assert remote.open_pr("task", "main", "Title", "Some\nbody\n") == opened
+    assert remote.open_pr("task", "main", "Title", body) == opened
     assert remote.open_pr("task", "release", "Different title", "") == opened
     remote.close(7)
     sup.assert_finished()
@@ -291,9 +293,9 @@ def github(repo, *steps, url="git@github.com:acme/widget.git"):
 
 
 def github_view(ref="3", merged=False):
-    return gh("pr", "view", ref, "--json", "number,url,headRefOid,state,baseRefName,mergeCommit",
+    return gh("pr", "view", ref, "--json", "number,url,headRefOid,state,mergeCommit",
               data={"number": 3, "url": GITHUB_PR, "headRefOid": HEAD,
-                    "state": "MERGED" if merged else "OPEN", "baseRefName": "main",
+                    "state": "MERGED" if merged else "OPEN",
                     "mergeCommit": {"oid": MERGE} if merged else None})
 
 
@@ -337,14 +339,17 @@ def test_github_rejects_remotes_without_a_repo(tmp_path, url, method):
     sup.assert_finished()
 
 
-@pytest.mark.parametrize("page", [1, 2])
-def test_github_merge_refuses_a_required_queue(tmp_path, page):
-    rules = "/rules/branches/main?per_page=100&page="
-    steps = [github_view()]
-    if page == 2:
-        steps.append(gh_api(f"{rules}1", data=[{"type": "required_status_checks"}] * 100))
-    steps.append(gh_api(f"{rules}{page}", data=[{"type": "merge_queue"}]))
-    remote, sup = github(tmp_path, *steps)
+def github_queue_status(**kwargs):
+    query = ("query($owner:String!,$name:String!,$number:Int!){"
+             "repository(owner:$owner,name:$name){"
+             "pullRequest(number:$number){isMergeQueueEnabled}}}")
+    return step("gh", "api", "graphql", "--hostname", "github.com", "-f", f"query={query}",
+                "-f", "owner=acme", "-f", "name=widget", "-F", "number=3",
+                "--jq", ".data.repository.pullRequest.isMergeQueueEnabled", **kwargs)
+
+
+def test_github_merge_refuses_a_required_queue(tmp_path):
+    remote, sup = github(tmp_path, github_view(), github_queue_status(stdout="true\n"))
     with pytest.raises(ProviderError, match="requires a merge queue"):
         remote.merge(3, HEAD, "Merge")
     sup.assert_finished()
@@ -353,10 +358,9 @@ def test_github_merge_refuses_a_required_queue(tmp_path, page):
 @pytest.mark.parametrize("stderr", [
     "gh: Forbidden (HTTP 403)", "gh: Not Found (HTTP 404)", "gh: Internal Server Error (HTTP 500)",
 ])
-def test_github_merge_stops_on_other_rules_errors(tmp_path, stderr):
+def test_github_merge_stops_on_queue_lookup_errors(tmp_path, stderr):
     remote, sup = github(
-        tmp_path, github_view(), gh_api("/rules/branches/main?per_page=100&page=1",
-                                      code=1, stderr=stderr),
+        tmp_path, github_view(), github_queue_status(code=1, stderr=stderr),
     )
     with pytest.raises(ProviderError) as error:
         remote.merge(3, HEAD, "Merge")
@@ -364,15 +368,16 @@ def test_github_merge_stops_on_other_rules_errors(tmp_path, stderr):
     sup.assert_finished()
 
 
-@pytest.mark.parametrize("rules_available", [True, False])
-def test_github_merges_on_named_remote_after_checking_rules(tmp_path, rules_available):
-    endpoint = "/rules/branches/main?per_page=100&page=1"
-    rules = gh_api(endpoint, data=[]) if rules_available else gh_api(
-        endpoint, code=1,
-        stderr="gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)",
-    )
+def test_github_merge_stops_when_queue_status_is_unknown(tmp_path):
+    remote, sup = github(tmp_path, github_view(), github_queue_status(stdout="null\n"))
+    with pytest.raises(ProviderError, match="did not return the merge queue status"):
+        remote.merge(3, HEAD, "Merge")
+    sup.assert_finished()
+
+
+def test_github_merges_on_named_remote_without_a_queue(tmp_path):
     remote, sup = github(
-        tmp_path, github_view(), rules,
+        tmp_path, github_view(), github_queue_status(stdout="false\n"),
         gh("pr", "merge", "3", "--merge", "--match-head-commit", HEAD,
            "--subject=Merge task", "--body=Details"),
         github_view(merged=True),
@@ -383,7 +388,7 @@ def test_github_merges_on_named_remote_after_checking_rules(tmp_path, rules_avai
 
 def test_github_merge_requires_a_merged_pr_after_success(tmp_path):
     remote, sup = github(
-        tmp_path, github_view(), gh_api("/rules/branches/main?per_page=100&page=1", data=[]),
+        tmp_path, github_view(), github_queue_status(stdout="false\n"),
         gh("pr", "merge", "3", "--merge", "--match-head-commit", HEAD,
            "--subject=Merge", "--body="),
         github_view(),
@@ -416,6 +421,24 @@ def test_github_ci_describes_cancelled_check_with_empty_logs(tmp_path):
         gh_api("/actions/jobs/11/logs", code=1, stderr="Not Found"),
     )
     assert remote.ci(3) == ("red", f"unit (CANCELLED): {link}")
+    sup.assert_finished()
+
+
+def test_github_ci_by_ref_reports_cancelled_check_alongside_failed_logs(tmp_path):
+    failed = "https://github.com/acme/widget/actions/runs/10/job/11"
+    cancelled = "https://github.com/acme/widget/actions/runs/10/job/12"
+    runs = [
+        {"status": "completed", "conclusion": "failure", "details_url": failed, "name": "unit"},
+        {"status": "completed", "conclusion": "cancelled", "details_url": cancelled, "name": "lint"},
+    ]
+    remote, sup = github(
+        tmp_path,
+        gh_api(f"/commits/{HEAD}/check-runs?per_page=100&page=1", data={"check_runs": runs}),
+        gh_api(f"/commits/{HEAD}/status?per_page=100&page=1", data={"statuses": []}),
+        gh("run", "view", "10", "--log-failed", stdout="unit failed"),
+        gh_api("/actions/jobs/12/logs", code=1, stderr="Not Found"),
+    )
+    assert remote.ci(HEAD) == ("red", f"unit failed\nlint (cancelled): {cancelled}")
     sup.assert_finished()
 
 

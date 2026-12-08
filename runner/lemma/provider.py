@@ -73,6 +73,8 @@ def _ci_status(buckets):
 def _github_bucket(row):
     if row["status"] != "completed":
         return "pending"
+    if row["conclusion"] == "cancelled":
+        return "cancel"
     return "pass" if row["conclusion"] in {"success", "neutral", "skipped"} else "fail"
 
 
@@ -156,7 +158,7 @@ class Provider(ABC):
         row = self._view(number)
         if self._pr_info(row)["head_sha"] != expected_head:
             raise ProviderError("head moved")
-        self._merge(number, row, expected_head, message)
+        self._merge(number, expected_head, message)
         row = self._view(number)
         sha = self._merge_sha(row)
         if not self._pr_info(row)["merged"] or not sha:
@@ -224,7 +226,7 @@ class _GitHub(Provider):
 
     def _view(self, number):
         return _json(self._command(*self._gh_args(
-            "pr", "view", str(number), "--json", f"{self._fields},baseRefName,mergeCommit")))
+            "pr", "view", str(number), "--json", f"{self._fields},mergeCommit")))
 
     def _pr_info(self, row):
         state = row["state"].lower()
@@ -247,18 +249,22 @@ class _GitHub(Provider):
             "--body-file", "-"), stdin=body).strip()
         return self._view(url)
 
-    def _merge(self, number, row, expected_head, message):
-        if self._github_target[0]:
-            base = quote(row["baseRefName"], safe="")
-            try:
-                queued = any(rule["type"] == "merge_queue"
-                             for rule in self._api_rows(f"/rules/branches/{base}"))
-            except ProviderError as exc:
-                if "upgrade to github pro or make this repository public" not in str(exc).lower():
-                    raise
-                queued = False
-            if queued:
+    def _merge(self, number, expected_head, message):
+        host, path = self._github_target
+        if host:
+            owner, name = path.split("/")
+            # gh pr merge uses this effective setting to decide whether to enqueue.
+            query = ("query($owner:String!,$name:String!,$number:Int!){"
+                     "repository(owner:$owner,name:$name){"
+                     "pullRequest(number:$number){isMergeQueueEnabled}}}")
+            queued = self._command(
+                "gh", "api", "graphql", "--hostname", host, "-f", f"query={query}",
+                "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}",
+                "--jq", ".data.repository.pullRequest.isMergeQueueEnabled").strip()
+            if queued == "true":
                 raise ProviderError("base branch requires a merge queue")
+            if queued != "false":
+                raise ProviderError("GitHub did not return the merge queue status")
         subject, _, body = message.partition("\n")
         body = body.lstrip("\n")
         result = self._run(*self._gh_args(
@@ -402,15 +408,17 @@ class _GitLab(Provider):
         return None
 
     def _create(self, head, base, title, body):
+        if body == "-":
+            body += "\n"  # An exact dash tells glab to open an editor.
         self._command(*self._glab_args(
             "mr", "create", f"--source-branch={head}", f"--target-branch={base}",
-            f"--title={title}", "--description-file", "-", "--yes"), stdin=body)
+            f"--title={title}", f"--description={body}", "--yes"))
         row = self._find_open(head)
         if row is None:
             raise ProviderError("GitLab did not return the open merge request")
         return row
 
-    def _merge(self, number, row, expected_head, message):
+    def _merge(self, number, expected_head, message):
         result = self._run(*self._glab_args(
             "mr", "merge", str(number), "--sha", expected_head, f"--message={message}",
             "--auto-merge=false", "--remove-source-branch=false", "--yes"))
