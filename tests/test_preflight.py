@@ -1,7 +1,10 @@
 import os
 from pathlib import Path
 
+import pytest
+
 from lemma.adapters.base import DetectInfo, ModelInfo
+from lemma.manifest import validate
 from lemma.preflight import preflight
 
 
@@ -197,3 +200,95 @@ def test_check_shell_keywords_not_flagged(make_manifest, repo):
 def test_check_keyword_body_still_checked(make_manifest, repo):
     p = _ck(make_manifest, repo, "if true; then nosuchtool; fi")
     assert len(p) == 1 and "nosuchtool" in p[0]
+
+
+# R4: both the first arm and later arms must be checked.
+@pytest.mark.parametrize("cmd", ["case x in x) nosuchtool ;; esac",
+                                 "case x in x) true ;; *) nosuchtool ;; esac"])
+def test_case_arms_checked(make_manifest, repo, cmd):
+    p = _ck(make_manifest, repo, cmd)
+    assert len(p) == 1 and "nosuchtool" in p[0], p
+
+
+# R4: case patterns are not commands.
+def test_case_two_arms_ok(make_manifest, repo):
+    assert _ck(make_manifest, repo, "case x in x) true ;; *) true ;; esac") == []
+
+
+# R4: time options must be skipped and the timed command checked.
+def test_time_with_options(make_manifest, repo):
+    assert _ck(make_manifest, repo, "time -p sh -c true") == []
+    p = _ck(make_manifest, repo, "time -p nosuchtool")
+    assert len(p) == 1 and "nosuchtool" in p[0], p
+
+
+# R4: command forwards execution except in lookup mode.
+def test_command_builtin(make_manifest, repo):
+    assert _ck(make_manifest, repo, "command -v nosuchtool") == []
+    p = _ck(make_manifest, repo, "command nosuchtool")
+    assert len(p) == 1 and "nosuchtool" in p[0], p
+
+
+@pytest.fixture
+def claude_degraded_manifest(make_manifest, repo, monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    m = _m(make_manifest, repo, degraded=True)
+    m["lineup"]["T1"]["builder"] = [dict(m["lead"])]
+    m["lineup"]["_final"]["test_writer"] = [dict(m["lead"])]
+    assert validate(m) == []
+    return m
+
+
+# R5: a CLI outside the manifest can offer a second editing family.
+@pytest.mark.parametrize("builder_only", [False, True])
+def test_degraded_discovers_all_clis(claude_degraded_manifest, monkeypatch, builder_only):
+    from lemma.adapters import get_adapter
+
+    if builder_only:
+        monkeypatch.setattr(type(get_adapter("codex")), "can_enforce",
+                            lambda self, role: role == "builder")
+    available = _fam_disc()
+    probed = set()
+
+    def discover_stub(sup, clis=("claude", "codex", "agy"), include_signed_out=False):
+        probed.update(clis)
+        return {cli: available[cli] for cli in clis}
+
+    monkeypatch.setattr("lemma.preflight.discover", discover_stub)
+    p = preflight(claude_degraded_manifest, None)
+    assert probed == set(available), p
+    assert any("degraded" in x and "gpt" in x and not x.startswith("warning:") for x in p), p
+    assert not any(x.startswith("warning:") for x in p), p
+
+
+# R5: read-only, signed-out and banned models cannot add an editing family.
+@pytest.mark.parametrize("codex_status", ["absent", "signed_out", "banned"])
+def test_degraded_ok_when_only_one_edit_family(claude_degraded_manifest, tmp_path, codex_status):
+    d = _fam_disc()
+    if codex_status == "absent":
+        del d["codex"]
+    elif codex_status == "signed_out":
+        d["codex"] = (DetectInfo(True, "1", False), d["codex"][1])
+    else:
+        cfg = tmp_path / "xdg" / "lemma" / "config.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('{"ban_models": ["gpt-6.2-astra"]}', encoding="utf-8")
+    assert preflight(claude_degraded_manifest, None, d) == [
+        "warning: degraded (one family does all writing: tests and code)"]
+
+
+# R6: agy preflight checks the effort against discovery for the selected base.
+def test_agy_unoffered_effort_reported(make_manifest, repo):
+    m = _m(make_manifest, repo)
+    slot = {"cli": "agy", "model": "gemini-4-neon", "effort": "high", "family": "gemini"}
+    m["lineup"]["T1"]["reviewers"]["tests_ci"] = [slot]
+    d = _disc()
+    d["agy"] = (d["agy"][0], [
+        ModelInfo("gemini-4-neon", "agy", "gemini", "strong", "gemini-4-neon",
+                  ["low", "medium", "high"]),
+        ModelInfo("gemini-4-carbon", "agy", "gemini", "strong", "gemini-4-carbon", ["xhigh"]),
+    ])
+    assert preflight(m, None, d) == []
+    slot["effort"] = "xhigh"
+    p = preflight(m, None, d)
+    assert any("gemini-4-neon" in x and "xhigh" in x for x in p), p
