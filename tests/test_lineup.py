@@ -435,11 +435,13 @@ def test_last_resort_used_with_note_when_only_option():
 
 
 def test_quota_ordering_keeps_last_resort_last():
-    # R2: reserving the lead's CLI makes the high-quota last resort the reviewer.
+    # R2: last-resort placement overrides quota ordering for otherwise tied reviewers.
+    lead = {"cli": "codex", "model": "gpt-6.2-astra", "effort": "high", "family": "gpt"}
     avail = [AVAIL[0], AVAIL[2], model("claude-opus-5-5", "agy", "claude")]
-    r = lineup.propose([task(risk="high")], LEAD, avail, SCORES,
+    r = lineup.propose([task(risk="high")], lead, avail, SCORES,
                        cfg(last_resort_clis=["agy"]), _real_can_enforce,
                        quota=_review_quota(1, 100))
     for slots in r["lineup"]["T1"]["reviewers"].values():
-        assert _ids(slots) == [("agy", "claude-opus-5-5")]
-    assert "agy used as last resort for reviewer" in r["notes"]
+        assert _ids(slots) == [
+            ("claude", "claude-opus-5-5"), ("agy", "claude-opus-5-5")]
+    assert "agy used as last resort for reviewer" not in r["notes"]

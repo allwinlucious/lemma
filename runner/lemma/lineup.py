@@ -164,8 +164,11 @@ class _Proposer:
         if not cands:
             raise LineupError("%s: no available model's CLI can enforce the %s role"
                               % (label, role), self.notes)
-        cands.sort(key=lambda m: (-self.score(m, role), -self.left(m), self.load.get(m.cli, 0),
-                                  m.cli, m.id))
+
+        def rank(m):
+            return (-self.score(m, role), -self.left(m), self.load.get(m.cli, 0), m.cli, m.id)
+
+        cands.sort(key=rank)
         pinned = []
         for pid in (self.config.get("pin") or {}).get(role, []):
             hits = [m for m in cands if pid in (m.id, m.base)]
@@ -186,15 +189,16 @@ class _Proposer:
             fresh = [m for m in chosen if m.family not in spread]
             if fresh:
                 preferred = min(fresh, key=lambda m: m.cli in self.last_resort_clis)
-                chosen.remove(preferred)
-                chosen.insert(0, preferred)
+                if preferred.cli not in self.last_resort_clis:
+                    chosen.remove(preferred)
+                    chosen.insert(0, preferred)
         if self.degraded and avoid is not None:
             chosen.sort(key=lambda m: m.family == avoid)  # stable: score order otherwise
         chosen.sort(key=lambda m: m.cli in self.last_resort_clis)
         if same_family and not self.degraded:
             chosen = [m for m in chosen if m.family == chosen[0].family]
         regular = [m for m in chosen if m.cli not in self.last_resort_clis]
-        last_resort = [m for m in chosen if m.cli in self.last_resort_clis]
+        last_resort = sorted((m for m in chosen if m.cli in self.last_resort_clis), key=rank)
         chosen = (regular[:1 + FALLBACKS] + last_resort[:1] if regular
                   else chosen[:1 + FALLBACKS])
         if chosen[0].cli in self.last_resort_clis:
