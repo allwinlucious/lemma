@@ -1,8 +1,9 @@
 """Lineup proposer: which CLI + model + effort fills every slot, with ordered fallbacks.
 
-Picking order (spec section 9): family independence first, then score (LiveBench role score,
-or the name-pattern tier when unscored) with effort sized to the task's risk, then quota left,
-the CLI with the fewest slots so far, and the CLI name and model id (deterministic).
+Picking order (spec section 9): enforce family independence and put last-resort CLIs
+behind other eligible candidates. Rank by score (LiveBench role score or name-pattern
+tier), then quota left, the CLI with the fewest slots so far, and CLI name and model id.
+Effort is sized to the task's risk.
 """
 from __future__ import annotations
 
@@ -69,6 +70,7 @@ class _Proposer:
         self.load: Dict[str, int] = {}
         self._score_cache: Dict[tuple, float] = {}
         self.quota = quota or {}
+        self.last_resort_clis = set(config.get("last_resort_clis") or [])
         for cli, readings in sorted(self.quota.items()):
             if "error" in readings:
                 self.note("quota %s: %s" % (cli, readings["error"]))
@@ -175,13 +177,17 @@ class _Proposer:
         if spread and not pinned:
             fresh = [m for m in chosen if m.family not in spread]
             if fresh:
-                chosen.remove(fresh[0])
-                chosen.insert(0, fresh[0])
+                preferred = min(fresh, key=lambda m: m.cli in self.last_resort_clis)
+                chosen.remove(preferred)
+                chosen.insert(0, preferred)
         if self.degraded and avoid is not None:
             chosen.sort(key=lambda m: m.family == avoid)  # stable: score order otherwise
+        chosen.sort(key=lambda m: m.cli in self.last_resort_clis)
         if same_family and not self.degraded:
             chosen = [m for m in chosen if m.family == chosen[0].family]
         chosen = chosen[:1 + FALLBACKS]
+        if chosen[0].cli in self.last_resort_clis:
+            self.note("%s used as last resort for %s" % (chosen[0].cli, role))
         self.load[chosen[0].cli] = self.load.get(chosen[0].cli, 0) + 1
         slots = []
         for m in chosen:

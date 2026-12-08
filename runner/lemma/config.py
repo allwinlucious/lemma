@@ -1,4 +1,4 @@
-"""User and repo config: defaults < user < repo."""
+"""User and repo config: defaults < user < repo, with additive restriction lists."""
 from __future__ import annotations
 
 import copy
@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from lemma.manifest import DEFAULT_LIMITS
+from lemma.manifest import CLIS, DEFAULT_LIMITS
 from lemma.scores import load_weights
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
@@ -24,6 +24,7 @@ DEFAULTS = {
     "pin": {},
     "ban_models": [],
     "ban_families": [],
+    "last_resort_clis": [],
     "score_max_age_days": 7,
 }
 
@@ -63,11 +64,16 @@ def _validate(raw: dict, src: str, problems: list) -> dict:
                 out[key] = val
             else:
                 problems.append("%s: score_max_age_days must be an integer >= 1" % src)
-        elif key in ("ban_models", "ban_families"):
-            if _str_list(val):
-                out[key] = val
-            else:
+        elif key in ("ban_models", "ban_families", "last_resort_clis"):
+            if not _str_list(val):
                 problems.append("%s: %s must be a list of strings" % (src, key))
+                continue
+            out[key] = []
+            for name in val:
+                if key == "last_resort_clis" and name not in CLIS:
+                    problems.append("%s: %s: unknown CLI %r" % (src, key, name))
+                else:
+                    out[key].append(name)
         elif key == "limits":
             if not isinstance(val, dict):
                 problems.append("%s: limits must be an object" % src)
@@ -144,6 +150,8 @@ def load_config(repo: Optional[Path], user_path: Optional[Path] = None):
         for k, v in layer.items():
             if isinstance(cfg[k], dict):
                 cfg[k].update(v)
+            elif isinstance(cfg[k], list):
+                cfg[k] = list(dict.fromkeys(cfg[k] + v))
             else:
                 cfg[k] = v
     return cfg, problems
