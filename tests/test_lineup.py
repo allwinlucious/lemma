@@ -287,6 +287,73 @@ def _ids(slots):
     return [(s["cli"], s["model"]) for s in slots]
 
 
+@pytest.mark.parametrize("extra_cursor", [False, True], ids=["one-cursor", "two-cursors"])
+def test_last_resort_appended_after_cap(extra_cursor):
+    # R1: keep the full regular budget, then exactly the highest-ranked last resort.
+    regular = [model("review-%s" % i, "agy", "gemini") for i in range(4)]
+    scores = {"models": {**GROK_SCORES["models"],
+                         **{m.id: row(80 - i) for i, m in enumerate(regular)}}}
+    avail = [AVAIL[0], *regular, GROK]
+    if extra_cursor:
+        avail.append(model("cursor-alternative", "cursor", "grok", "mid"))
+    result = lineup.propose([task()], LEAD, avail, scores, cfg(last_resort_clis=["cursor"]), yes)
+    slots = result["lineup"]["T1"]["reviewers"]["requirements_logic"]
+    assert _ids(slots) == [(m.cli, m.id) for m in regular[:1 + lineup.FALLBACKS]] + [
+        (GROK.cli, GROK.id)]
+
+
+def test_last_resort_respects_family_rules():
+    # R1: builder fallbacks share the primary's family, reviewers stay independent.
+    cursor_author = model("cursor-author", "cursor", "gpt")
+    avail = [AVAIL[0], AVAIL[3], cursor_author, GROK]
+    result = lineup.propose([task()], LEAD, avail, GROK_SCORES, cfg(last_resort_clis=["cursor"]), yes)
+    entry = result["lineup"]["T1"]
+    assert _ids(entry["builder"]) == [(AVAIL[0].cli, AVAIL[0].id), ("cursor", cursor_author.id)]
+    for slots in entry["reviewers"].values():
+        assert _ids(slots) == [(AVAIL[3].cli, AVAIL[3].id), ("cursor", GROK.id)]
+
+
+def test_only_last_resort_unchanged():
+    # R1: preserve the ranked primary and fallbacks when every eligible reviewer is on Cursor.
+    alternatives = [model("cursor-%s" % i, "cursor", "grok") for i in range(4)]
+    scores = {"models": {**SCORES["models"],
+                         **{m.id: row(80 - i) for i, m in enumerate(alternatives)}}}
+    result = lineup.propose([task()], LEAD, [AVAIL[0], *alternatives], scores,
+                            cfg(last_resort_clis=["cursor"]), yes)
+    slots = result["lineup"]["T1"]["reviewers"]["requirements_logic"]
+    assert _ids(slots) == [(m.cli, m.id) for m in alternatives[:1 + lineup.FALLBACKS]]
+    assert "cursor used as last resort for reviewer" in result["notes"]
+
+
+def test_reviewers_never_on_lead_cli():
+    # R2: these regular and blind reviewer lists also supply the ranked plan review candidates.
+    # A Claude-family model hosted by agy remains eligible.
+    agy = model("claude-opus-5-5", "agy", "claude")
+    avail = [AVAIL[0], AVAIL[2], agy, GROK]
+    result = lineup.propose([task(risk="high")], LEAD, avail, GROK_SCORES,
+                            cfg(last_resort_clis=["cursor"]), _real_can_enforce)
+    entry = result["lineup"]["T1"]
+    assert entry["builder"][0]["cli"] == "codex"
+    for persona, slots in entry["reviewers"].items():
+        assert _ids(slots) == [(agy.cli, agy.id), (GROK.cli, GROK.id)], persona
+
+
+def test_no_reviewer_without_lead_cli_raises():
+    # R2: the only independent reviewer is on the orchestrator's CLI.
+    with pytest.raises(lineup.LineupError) as error:
+        lineup.propose([task()], LEAD, [AVAIL[0], AVAIL[2]], SCORES, cfg(), yes)
+    message = str(error.value).lower()
+    assert "requirements_logic" in message and "orchestrator" in message
+
+
+def test_lead_reviews_opt_in():
+    # R2: the explicit opt-in permits lead CLI review for every persona, including blind.
+    result = lineup.propose([task(risk="high")], LEAD, [AVAIL[0], AVAIL[2]], SCORES,
+                            cfg(lead_reviews=True), yes)
+    for slots in result["lineup"]["T1"]["reviewers"].values():
+        assert _ids(slots) == [(AVAIL[2].cli, AVAIL[2].id)]
+
+
 def test_last_resort_cli_never_first_when_alternative():
     # R3: cursor grok scores highest for a reviewer, but gemini is available. gpt and gemini
     # can both edit (not degraded), so the high-risk panel's family spread would otherwise

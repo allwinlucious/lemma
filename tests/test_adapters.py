@@ -368,13 +368,14 @@ def test_run_passes_read_dirs_to_argv(tmp_path, fake_path):
     assert _all(log["argv"], "--add-dir") == [str(tmp_path / "rd")]
 
 
-def test_agy_read_dirs_resolved(tmp_path):
-    # host smoke: agy matches grants against the real path (/var -> /private/var on macOS)
+def test_agy_read_dirs_resolved(tmp_path, monkeypatch):
+    # R3: agy matches read_file grants against resolved absolute paths.
+    monkeypatch.chdir(tmp_path)
     real = tmp_path / "real"
     real.mkdir()
     link = tmp_path / "link"
     link.symlink_to(real)
-    a, _ = _argv_rd("agy", "reviewer", [link])
+    a, _ = _argv_rd("agy", "reviewer", [Path("link")])
     assert _settings(a) == {"permissions": {"allow": ["read_file(%s)" % real.resolve()]}}
 
 
@@ -545,6 +546,21 @@ def test_cursor_argv_bare_model_has_no_effort_suffix():
     slot = dict(CURSOR_SLOT, model="gpt-5.2", bare_model="gpt-5.2", family="gpt", efforts=[])
     a, _ = _cursor_argv("reviewer", slot)
     assert _values(a, "--model") == ["gpt-5.2"]
+
+
+def test_cursor_workspace_and_add_dir_absolute_for_relative_cwd(tmp_path, monkeypatch):
+    # R3: cursor-agent receives canonical paths even when invoked through a relative symlink.
+    monkeypatch.chdir(tmp_path)
+    real = tmp_path / "run"
+    for name in ("worktree", "diffs", "reports"):
+        (real / name).mkdir(parents=True)
+    link = Path("current")
+    link.symlink_to(real, target_is_directory=True)
+    argv, _ = get_adapter("cursor").argv(
+        "reviewer", CURSOR_SLOT, link / "worktree", "p", Path("out"), 60,
+        read_dirs=[link / "diffs", link / "reports"])
+    assert _values(argv, "--workspace") == [str(real.resolve() / "worktree")]
+    assert _values(argv, "--add-dir") == [str(real.resolve() / d) for d in ("diffs", "reports")]
 
 
 def test_cursor_reviewer_adds_each_read_dir():
