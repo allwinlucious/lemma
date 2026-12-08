@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -102,13 +103,7 @@ class Supervisor:
 
     # --- running ---------------------------------------------------------
 
-    def run(self, argv: List[str], cwd: Path, timeout_s: float,
-            stdin: Optional[str] = None, env: Optional[dict] = None,
-            replace_env: bool = False) -> Result:
-        """Run argv in its own process group. `env` is merged over os.environ, or is the
-        whole environment when `replace_env`."""
-        full_env = env if replace_env else (None if env is None else {**os.environ, **env})
-        start = time.monotonic()
+    def _spawn(self, argv, cwd, env, stdin, stderr):
         try:
             with self._lock:
                 if self._closed:
@@ -116,9 +111,8 @@ class Supervisor:
                 self._spawning = threading.get_ident()
                 try:
                     proc = subprocess.Popen(
-                        argv, cwd=str(cwd), env=full_env,
-                        stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        argv, cwd=str(cwd), env=env, stdin=stdin,
+                        stdout=subprocess.PIPE, stderr=stderr,
                         start_new_session=True)
                     pgid = proc.pid  # session leader: pgid == pid
                     self._live[pgid] = proc
@@ -128,6 +122,43 @@ class Supervisor:
             if self._pending_exit:  # a signal was deferred during spawn
                 self.kill_all()
                 sys.exit(EXIT_KILLED)
+        return proc
+
+    def _forget(self, pgid: int) -> None:
+        with self._lock:
+            self._live.pop(pgid, None)
+            closed = self._closed
+        if closed:
+            # A caller must not act on a result from a child we killed on shutdown.
+            self.kill_all()
+            sys.exit(EXIT_KILLED)
+
+    @contextmanager
+    def piped(self, argv: List[str], cwd: Path, env: dict):
+        """Supervise a stdin/stdout exchange; the caller sets its deadline."""
+        proc = self._spawn(argv, cwd, env, subprocess.PIPE, subprocess.DEVNULL)
+        try:
+            yield proc
+        finally:
+            try:
+                self._terminate({proc.pid: proc})
+                proc.wait()
+                proc.stdin.close()
+                proc.stdout.close()
+            finally:
+                self._forget(proc.pid)
+
+    def run(self, argv: List[str], cwd: Path, timeout_s: float,
+            stdin: Optional[str] = None, env: Optional[dict] = None,
+            replace_env: bool = False) -> Result:
+        """Run argv in its own process group. `env` is merged over os.environ, or is the
+        whole environment when `replace_env`."""
+        full_env = env if replace_env else (None if env is None else {**os.environ, **env})
+        start = time.monotonic()
+        proc = self._spawn(argv, cwd, full_env,
+                           subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                           subprocess.PIPE)
+        pgid = proc.pid
         timed_out = False
         try:
             data = stdin.encode() if stdin is not None else None
@@ -149,15 +180,7 @@ class Supervisor:
             if not timed_out and _group_alive(pgid):
                 self._terminate({pgid: proc})  # stragglers left in the group
         finally:
-            with self._lock:
-                self._live.pop(pgid, None)
-                closed = self._closed
-        if closed:
-            # Shut down from another thread (parent died): this result comes from a child we
-            # killed. Returning it would let the caller act on it (e.g. mark a task failed)
-            # before the process exits, so make sure every group is gone and exit instead.
-            self.kill_all()
-            sys.exit(EXIT_KILLED)
+            self._forget(pgid)
         return Result(
             exit_code=proc.returncode,
             stdout=(out or b"").decode("utf-8", errors="replace"),
