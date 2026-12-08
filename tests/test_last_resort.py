@@ -30,8 +30,8 @@ def test_reviewers_spread_across_regular_cli_families_first():
                             cfg(last_resort_clis=["cursor"]), yes)
 
     reviewers = result["lineup"]["T1"]["reviewers"]
-    assert [s["cli"] for s in reviewers["requirements_logic"]] == ["claude", "agy", "cursor"]
-    assert [s["cli"] for s in reviewers["tests_ci"]] == ["agy", "claude", "cursor"]
+    assert [s["cli"] for s in reviewers["requirements_logic"]] == ["agy", "cursor"]
+    assert [s["cli"] for s in reviewers["tests_ci"]] == ["agy", "cursor"]
 
 
 def test_last_resort_order_applies_before_builder_fallback_limit():
@@ -42,5 +42,5 @@ def test_last_resort_order_applies_before_builder_fallback_limit():
                                 pin={"builder": ["last-resort-gpt"]}), yes)
 
     builder = result["lineup"]["T1"]["builder"]
-    assert len(builder) == 3
-    assert [s["cli"] for s in builder] == ["codex", "codex", "codex"]
+    assert len(builder) == 4
+    assert [s["cli"] for s in builder] == ["codex", "codex", "codex", "cursor"]

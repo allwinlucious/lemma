@@ -252,8 +252,13 @@ def test_quota_file_and_no_quota_are_mutually_exclusive(claude_lineup_args, caps
     assert "--no-quota: not allowed with argument --quota" in capsys.readouterr().err
 
 
-def test_lineup_releases_in_process_supervisor(claude_lineup_args, fake_quota_clis, monkeypatch):
+def test_lineup_releases_in_process_supervisor(
+    claude_lineup_args, fake_quota_clis, monkeypatch, tmp_path,
+):
     args, _ = claude_lineup_args
+    config_path = tmp_path / "config" / "lemma" / "config.json"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(json.dumps({"lead_reviews": True}))
     calls = fake_quota_clis()
     signals = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
     previous = [signal.getsignal(sig) for sig in signals]
