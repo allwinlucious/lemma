@@ -163,3 +163,29 @@ def test_readme_says_builtin_personas_make_extra_review_skills_optional():
     assert any(all(w in p for w in words) and "optional" in p and "skill" in p
                for p in paragraphs), \
         "README should say the built-in personas cover %s, so extra skills are optional" % (words,)
+
+
+def test_notice_credits_builder_sources():
+    """R7: NOTICE credits the builder, fixer and test writer sources; the text is Lemma's own."""
+    blocks = _blocks(_read("NOTICE"))
+    expected = {
+        "superpowers": ("jesse vincent", (
+            "test-driven-development", "systematic-debugging",
+            "verification-before-completion", "receiving-code-review",
+            "executing-plans", "implementer")),
+        "ponytail": ("dietrich gebert", ()),
+        "addyosmani/agent-skills": ("", (
+            "incremental-implementation", "test-driven-development",
+            "debugging-and-error-recovery", "code-simplification",
+            "source-driven-development")),
+    }
+    for source, (author, skills) in expected.items():
+        assert any(source in b and author in b and re.search(r"\bmit\b", b) for b in blocks), \
+            f"NOTICE should credit {source} ({author or 'no author'}, MIT)"
+        for skill in skills:
+            pattern = skill.replace("-", "[- ]")
+            assert any(source in b and re.search(pattern, b) for b in blocks), \
+                f"NOTICE should credit {source} {skill}"
+    assert any("builder" in b and re.search(r"original|lemma's own|own words", b)
+               for b in blocks), "NOTICE should say the builder prompt text is Lemma's own"
+    assert any(re.search(r"inspir", b) for b in blocks), "sources are credited as inspiration"

@@ -10,10 +10,11 @@ $test_spec
 $requirements
 
 ## What to do
-1. Read the test spec and the exact interfaces it names (modules, functions, signatures). Write tests against those interfaces, so they compile or import once the code exists.
-2. Cover every requirement ID in the test spec. Name or comment each test with the requirement IDs it proves.
-3. Use the project's existing test framework, layout and conventions. Tests must be deterministic: no real network, no dependence on time, order or randomness.
-4. Run the tests and confirm they fail now for the expected reason (the feature is missing), not because of a typo, a wrong import path or a broken fixture.
+1. Read the test spec and the exact interfaces it names (modules, functions, signatures). Test behaviour through public interfaces, not implementation details, so the tests compile or import once the code exists.
+2. Cover every requirement ID in the test spec, including the boundaries and error paths named by the requirements. Name or comment each test with the requirement IDs it proves. Keep one behaviour per test and give it a name that says what it proves.
+3. For each test, identify a wrong implementation it would catch: the test must fail if that requirement is broken. Assert observable results, and do not mock the thing under test; isolate external dependencies only when needed for deterministic tests.
+4. Use the project's existing test framework, layout and conventions. Tests must be deterministic: no real network, no dependence on time, order or randomness.
+5. Run each new test and confirm it fails now for the right reason (the feature is missing), not because of a typo, a wrong import path or a broken fixture. Paste the commands and actual failing output in your response. Report any test you could not run or that unexpectedly passes; do not invent failure evidence.
 
 ## Rules
 - Do not implement the feature and do not change non-test code. Small test helpers and fixtures are fine.
