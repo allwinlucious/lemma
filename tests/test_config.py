@@ -79,6 +79,65 @@ def test_pins_for_roles_lineup_never_reads_are_rejected(tmp_path):
         assert "pin role %r" % role in text
 
 
+def test_last_resort_unknown_cli_is_problem(tmp_path):
+    # R3: default [], every known CLI name is accepted, unknown names are config problems.
+    repo = tmp_path / "repo"
+    none = tmp_path / "none.json"
+    cfg, problems = config.load_config(repo, none)
+    assert cfg["last_resort_clis"] == [] and problems == []
+    known = ["claude", "codex", "agy", "cursor"]
+    w(repo / ".lemma" / "config.json", {"last_resort_clis": known})
+    cfg, problems = config.load_config(repo, none)
+    assert sorted(cfg["last_resort_clis"]) == sorted(known) and problems == []
+    w(repo / ".lemma" / "config.json", {"last_resort_clis": ["cursor", "nope"]})
+    cfg, problems = config.load_config(repo, none)
+    assert any("last_resort_clis" in p and "nope" in p for p in problems)
+    assert "nope" not in cfg["last_resort_clis"]
+    user = tmp_path / "u.json"
+    w(user, {"last_resort_clis": ["bogus-cli"]})
+    _, problems = config.load_config(None, user)
+    assert any("last_resort_clis" in p and "bogus-cli" in p for p in problems)
+    w(user, {"last_resort_clis": "cursor"})
+    cfg, problems = config.load_config(None, user)
+    assert cfg["last_resort_clis"] == []
+    assert any("last_resort_clis" in p for p in problems)
+
+
+def _layered(tmp_path, user_data, repo_data):
+    w(tmp_path / "u.json", user_data)
+    w(tmp_path / "repo" / ".lemma" / "config.json", repo_data)
+    cfg, problems = config.load_config(tmp_path / "repo", tmp_path / "u.json")
+    assert problems == []
+    return cfg
+
+
+def test_user_and_repo_bans_are_unioned(tmp_path):
+    # R5
+    cfg = _layered(tmp_path,
+                   {"ban_models": ["model-a"], "ban_families": ["family-a"]},
+                   {"ban_models": ["model-b"], "ban_families": ["family-b"]})
+    assert sorted(cfg["ban_models"]) == ["model-a", "model-b"]
+    assert sorted(cfg["ban_families"]) == ["family-a", "family-b"]
+    assert config.DEFAULTS["ban_models"] == [] and config.DEFAULTS["ban_families"] == []
+
+
+def test_repo_config_cannot_lift_user_ban(tmp_path):
+    # R5: neither an empty repo list nor a different one removes a user's ban.
+    user = {"ban_models": ["model-a"], "ban_families": ["family-a"]}
+    cfg = _layered(tmp_path, user, {"ban_models": [], "ban_families": []})
+    assert cfg["ban_models"] == ["model-a"] and cfg["ban_families"] == ["family-a"]
+    cfg = _layered(tmp_path, user, {"ban_models": ["model-b"]})
+    assert "model-a" in cfg["ban_models"] and cfg["ban_families"] == ["family-a"]
+
+
+def test_last_resort_unioned(tmp_path):
+    # R5
+    cfg = _layered(tmp_path, {"last_resort_clis": ["cursor"]}, {"last_resort_clis": ["agy"]})
+    assert sorted(cfg["last_resort_clis"]) == ["agy", "cursor"]
+    cfg = _layered(tmp_path, {"last_resort_clis": ["cursor"]}, {"last_resort_clis": []})
+    assert cfg["last_resort_clis"] == ["cursor"]
+    assert config.DEFAULTS["last_resort_clis"] == []
+
 
 def test_utf8_readers_under_ascii_locale(tmp_path, make_manifest):
     """R12: Readers decode UTF-8 even when Python defaults to ASCII."""
