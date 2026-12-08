@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 
 from lemma import config
 from lemma.manifest import DEFAULT_LIMITS
@@ -77,11 +80,50 @@ def test_pins_for_roles_lineup_never_reads_are_rejected(tmp_path):
 
 
 
-def test_json_files_read_as_utf8():
-    # the locale encoding must not decide how config, scores, manifests and codex output read
-    import inspect
-    from lemma import manifest, scores
-    from lemma.adapters.codex import CodexAdapter
-    for fn in (config._read, scores._read, manifest.load_manifest, CodexAdapter.read_output):
-        src = inspect.getsource(fn)
-        assert "read_text()" not in src and 'encoding="utf-8"' in src, fn.__qualname__
+def test_utf8_readers_under_ascii_locale(tmp_path, make_manifest):
+    """R12: Readers decode UTF-8 even when Python defaults to ASCII."""
+    score_data = {"models": {"modèle": {"reasoning": 42}}}
+    config_data = {"ban_models": ["modèle"]}
+    manifest_data = make_manifest()
+    manifest_data["tasks"][0]["title"] = "Réparer le café"
+    for name, data in (("scores", score_data), ("config", config_data), ("run", manifest_data)):
+        (tmp_path / (name + ".json")).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    output = 'title = "Réparer le café"\n'
+    (tmp_path / "output.toml").write_text(output, encoding="utf-8")
+    (tmp_path / "invalid.txt").write_bytes(output.encode("utf-8") + b"\xff")
+
+    script = """
+import codecs
+import json
+import locale
+import sys
+from pathlib import Path
+
+from lemma import config, manifest, scores
+from lemma.adapters.codex import CodexAdapter
+from lemma.proc import Result
+
+assert codecs.lookup(locale.getpreferredencoding(False)).name == "ascii"
+assert sys.stdout.encoding == "ascii"
+directory = Path(sys.argv[1])
+problems = []
+raw = Result(exit_code=0, stdout="fallback", stderr="", timed_out=False, duration_s=0)
+adapter = CodexAdapter()
+print(json.dumps({
+    "scores": scores._read(directory / "scores.json"),
+    "config": config._read(directory / "config.json", problems),
+    "config_problems": problems,
+    "manifest": manifest.load_manifest(directory / "run.json"),
+    "codex": adapter.read_output(raw, directory / "output.toml"),
+    "codex_invalid": adapter.read_output(raw, directory / "invalid.txt"),
+}))
+"""
+    env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="ascii", PYTHONUTF8="0",
+               PYTHONCOERCECLOCALE="0")
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=env,
+                            capture_output=True, encoding="ascii", errors="backslashreplace", timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "scores": score_data, "config": config_data, "config_problems": [],
+        "manifest": manifest_data, "codex": output, "codex_invalid": output + "\ufffd",
+    }
