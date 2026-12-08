@@ -83,15 +83,15 @@ def test_r3_r5_lineup_combines_last_resorts_and_reports_forced_choices(cursor_pl
     lineup, notes = propose({"last_resort_clis": ["cursor"]}, {"last_resort_clis": ["agy"]})
     for persona, slots in lineup["T1"]["reviewers"].items():
         role = "blind_reviewer" if persona == "robustness_blind" else "reviewer"
-        assert {slot["cli"] for slot in slots} == {"agy", "cursor"}
-        assert f"{slots[0]['cli']} used as last resort for {role}" in notes
+        assert {slot["cli"] for slot in slots} == {"cursor"}
+        assert f"cursor used as last resort for {role}" in notes
 
     lineup, notes = propose({"last_resort_clis": ["cursor", "codex"]},
                             {"last_resort_clis": ["agy"]})
-    for role in ("builder", "test_writer"):
-        slots = lineup["T1"][role]
-        assert slots[0]["cli"] == "codex"
-        assert f"codex used as last resort for {role}" in notes
+    assert lineup["T1"]["builder"][0]["cli"] == "cursor"
+    assert "cursor used as last resort for builder" in notes
+    assert lineup["T1"]["test_writer"][0]["cli"] == "codex"
+    assert "codex used as last resort for test_writer" in notes
     for persona, slots in lineup["T1"]["reviewers"].items():
         role = "blind_reviewer" if persona == "robustness_blind" else "reviewer"
         assert f"{slots[0]['cli']} used as last resort for {role}" in notes

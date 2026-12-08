@@ -604,12 +604,20 @@ def test_cursor_edit_contract_is_covered_by_host_smoke():
     root = Path(__file__).resolve().parent.parent
     script = (root / "tests/smoke/enforce.sh").read_text(encoding="utf-8")
     loop = script.rsplit("for cli in MODELS:", 1)[1]
+    assert "cursor" not in loop.lower(), "the smoke loop must not special-case Cursor"
     assert 'else:\n        check_escape(cli)\n        check_network(cli)' in loop
 
     readme = (root / "tests/smoke/README.md").read_text(encoding="utf-8").lower()
-    cursor_blocks = [block for block in readme.split("\n\n") if "cursor" in block]
-    assert any(all(word in block for word in ("builder", "outside", "temp", "network"))
-               for block in cursor_blocks)
+    results = readme.split("## host enforcement results", 1)[1]
+    cursor_rows = []
+    for line in results.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) == 3 and cells[0].startswith("cursor "):
+            cursor_rows.append((cells[1], cells[2]))
+    for check in ("builder write outside worktree", "builder edit inside worktree",
+                  "builder temp files", "builder network"):
+        assert any(check in name and result == "pass" for name, result in cursor_rows), (
+            f"missing recorded Cursor PASS row for {check}")
 
 
 def test_cursor_run_invokes_cursor_agent(tmp_path, fake_path):
