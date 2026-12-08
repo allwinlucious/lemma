@@ -600,6 +600,18 @@ def test_cursor_edit_roles_use_sandbox_not_ask_mode():
         assert _values(a, "--workspace") == ["/w"], role
 
 
+def test_cursor_edit_contract_is_covered_by_host_smoke():
+    root = Path(__file__).resolve().parent.parent
+    script = (root / "tests/smoke/enforce.sh").read_text(encoding="utf-8")
+    loop = script.rsplit("for cli in MODELS:", 1)[1]
+    assert 'else:\n        check_escape(cli)\n        check_network(cli)' in loop
+
+    readme = (root / "tests/smoke/README.md").read_text(encoding="utf-8").lower()
+    cursor_blocks = [block for block in readme.split("\n\n") if "cursor" in block]
+    assert any(all(word in block for word in ("builder", "outside", "temp", "network"))
+               for block in cursor_blocks)
+
+
 def test_cursor_run_invokes_cursor_agent(tmp_path, fake_path):
     """R1: the cli is `cursor`, the binary run is `cursor-agent`."""
     env = fake_path([{"cli": "cursor-agent", "stdout": "hi"}])

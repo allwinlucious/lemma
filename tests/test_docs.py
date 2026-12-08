@@ -121,6 +121,14 @@ def test_docs_describe_cursor_sandboxed_edits_and_last_resort():
             f"{doc} should describe Cursor's sandboxed edit roles")
         assert any("ask" in b and re.search(r"read.only|\breview", b) for b in cursor_blocks), (
             f"{doc} should describe Cursor's read-only roles in Ask mode")
+        assert not any("cannot enforce worktree-only edits" in b for b in cursor_blocks), (
+            f"{doc} still says Cursor cannot enforce worktree-only edits")
+
+    readme_blocks = _blocks(_read("README.md"))
+    assert any(all(cli in b for cli in ("claude", "codex", "cursor")) and
+               "network" in b and "off" in b and "edit role" in b
+               for b in readme_blocks), (
+        "README.md should list all CLIs whose edit roles enforce network-off")
 
     for doc in ("README.md", "INSTALL.md"):
         text = _read(doc)

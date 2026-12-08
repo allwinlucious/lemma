@@ -90,7 +90,8 @@ def test_r3_r5_lineup_combines_last_resorts_and_reports_forced_choices(cursor_pl
                             {"last_resort_clis": ["agy"]})
     for role in ("builder", "test_writer"):
         slots = lineup["T1"][role]
-        assert f"{slots[0]['cli']} used as last resort for {role}" in notes
+        assert slots[0]["cli"] == "codex"
+        assert f"codex used as last resort for {role}" in notes
     for persona, slots in lineup["T1"]["reviewers"].items():
         role = "blind_reviewer" if persona == "robustness_blind" else "reviewer"
         assert f"{slots[0]['cli']} used as last resort for {role}" in notes
