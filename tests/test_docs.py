@@ -136,3 +136,30 @@ def test_readme_mentions_cursor_read_only_and_last_resort():
         for example in examples:
             names = json.loads(example)
             assert names and set(names) <= set(CLIS), f"{doc} has an invalid example: {example}"
+
+
+def test_notice_credits_review_sources():
+    """R3: NOTICE credits each review source with its author/licence and says the text is original."""
+    blocks = _blocks(_read("NOTICE"))
+    expected = {
+        "superpowers": ("jesse vincent", r"\bmit\b"),
+        "ponytail": ("dietrich gebert", r"\bmit\b"),
+        "getsentry/skills": ("", r"apache[- ]2\.0"),
+        "addyosmani/agent-skills": ("", r"\bmit\b"),
+    }
+    for source, (author, licence) in expected.items():
+        assert any(source in b and author in b and re.search(licence, b) for b in blocks), \
+            f"NOTICE should credit {source} ({author or 'no author'}, {licence})"
+    text = _read("NOTICE").lower()
+    assert "original" in text and "inspired" in text, \
+        "NOTICE should say Lemma's prompt text is original and inspired by the sources"
+    assert "apache-2.0" in text
+
+
+def test_readme_says_builtin_personas_make_extra_review_skills_optional():
+    """R3: the review section names the built-in lanes and calls extra skills optional."""
+    paragraphs = [" ".join(p.split()) for p in re.split(r"\n\s*\n", _read("README.md").lower())]
+    words = ("security", "regression", "test", "robustness", "performance", "simplicity")
+    assert any(all(w in p for w in words) and "optional" in p and "skill" in p
+               for p in paragraphs), \
+        "README should say the built-in personas cover %s, so extra skills are optional" % (words,)
