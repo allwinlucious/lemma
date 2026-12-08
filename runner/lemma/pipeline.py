@@ -1,32 +1,27 @@
 """Per-task pipeline: acceptance tests, build, checks, cross-family review, fix loop, merge."""
 from __future__ import annotations
 
+import errno
+import os
 import shutil
 import tempfile
-import time
 from pathlib import Path
-from typing import Collection, Dict, List, Optional, Tuple
+from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 from . import NAME, gitops
-from .adapters import get_adapter
-from .adapters.base import RunResult, RunStatus
-from .families import independent
+from .adapters.base import GOLDFISH_TMP, RunResult, RunStatus
+from .envpolicy import check_env_with_notice
 from .manifest import limits
 from .prompts import persona_text, render
+from .slots import SlotsExhausted, UnavailableKey, call_with_fallback
 from .verdict import panel_decision, parse_verdict
 
 SUBMISSION = ".%s-submission.md" % NAME
-EXCLUDE = [SUBMISSION, ".%s-prompt.md" % NAME]
+# never committed: Lemma's own files, the edit roles' TMPDIR and Claude Code's write log
+EXCLUDE = [SUBMISSION, ".%s-prompt.md" % NAME, ".%s-tmp/" % NAME, ".claude/.cc-writes"]
 BLIND = "robustness_blind"
 FINAL = "_final"  # lineup key and call_slot task_id of the final integration gate
-_RETRY_SAME = (RunStatus.RATE_LIMITED, RunStatus.TIMEOUT)  # retried after backoff_s
 EDIT_ROLES = ("test_writer", "builder", "fixer")  # roles that change the task worktree
-
-
-class SlotsExhausted(Exception):
-    def __init__(self, role: str):
-        super().__init__(role)
-        self.role = role
 
 
 class _TaskFailed(Exception):
@@ -54,6 +49,55 @@ def _bullets(items: List[str]) -> str:
     return "\n".join("- %s" % i for i in items) or "(none)"
 
 
+def _remove_check_tree(tmp: Path) -> str:
+    errors = []
+    error_count = 0
+    retried = set()
+
+    def record_error(name, exc):
+        nonlocal error_count
+        error_count += 1
+        if len(errors) < 5:
+            errors.append("%s: %s" % (name, exc))
+
+    def make_writable(path):
+        if os.chmod in os.supports_follow_symlinks:
+            os.chmod(path, 0o700, follow_symlinks=False)
+        elif not path.is_symlink():
+            os.chmod(path, 0o700)
+
+    def onerror(func, name, exc_info):
+        exc = exc_info[1]
+        operation = (func, name)
+        if isinstance(exc, PermissionError) and operation not in retried:
+            retried.add(operation)
+            path = Path(name)
+            try:
+                # Unlinking a file needs write permission on its parent.
+                if path != tmp:
+                    make_writable(path.parent)
+                if func in (os.unlink, os.rmdir):
+                    func(name)
+                elif func in (os.open, os.scandir, os.lstat):
+                    make_writable(path)
+                    shutil.rmtree(name, onerror=onerror)
+                else:
+                    raise exc
+                return
+            except Exception as retry_exc:
+                exc = retry_exc
+        if not isinstance(exc, FileNotFoundError):
+            record_error(name, exc)
+
+    try:
+        shutil.rmtree(str(tmp), onerror=onerror)
+    except Exception as exc:
+        record_error(tmp, exc)
+    if error_count > len(errors):
+        errors.append("%d more cleanup errors" % (error_count - len(errors)))
+    return "\n".join(errors)
+
+
 class TaskPipeline:
     def __init__(self, manifest: dict, store, sup, run_dir: Path, backoff_s: float = 30.0):
         self.m = manifest
@@ -69,15 +113,18 @@ class TaskPipeline:
     # --- goldfish calls ----------------------------------------------------
 
     def call_slot(self, task_id: str, role: str, persona: Optional[str], slots: List[dict],
-                  cwd: Path, prompt: str,
-                  author_family: Optional[Collection[str]]) -> Tuple[RunResult, dict]:
+                  cwd: Path, prompt: str, author_family: Optional[Collection[str]],
+                  read_dirs: Sequence[Path] = ()) -> Tuple[RunResult, dict]:
         """Run the first usable slot; returns only OK results.
 
         author_family: a family, or a collection of families, that must not be used.
         RATE_LIMITED/TIMEOUT retry the same slot once after backoff_s, ERROR retries it
-        once at once; a second failure, AUTH_ERROR or a CLI that cannot start moves on.
-        In the task worktree an edit role's retry or fallback starts from the commit seen
-        before the call, so a failed attempt's partial edits never reach a commit.
+        once at once. A second failure, AUTH_ERROR, UNAVAILABLE or a CLI that cannot
+        start moves on. Model and CLI quota exclusions are saved across resumes.
+        In the task worktree (or the run worktree, for the final gate) an edit role's retry
+        or fallback starts from the commit seen before the call, so a failed attempt's
+        partial edits never reach a commit.
+        Every move to a fallback slot is appended to the task state as `swaps`.
         """
         key = role if persona is None else "%s:%s" % (role, persona)
         if author_family is None:
@@ -86,43 +133,46 @@ class TaskPipeline:
             excluded = {author_family}
         else:
             excluded = set(author_family)
-        reset_to = None
-        if role in EDIT_ROLES and Path(cwd) == task_wt(self.m, task_id):
+        if self.m.get("degraded") is True and (
+                role in EDIT_ROLES or all(s.get("family") in excluded for s in slots)):
+            # degraded: one family does all writing, so edit roles drop the check; a reviewer
+            # keeps it while its slots offer another family (never review your own work
+            # just because the other family failed), else (true single family) drops it
+            excluded = set()
+        before_retry = None
+        if role in EDIT_ROLES and Path(cwd) in (task_wt(self.m, task_id), self.run_wt):
             reset_to = gitops.head(cwd, "HEAD")
-        tried = False
-        for slot in slots:
-            if any(not independent(slot, {"family": f}) for f in excluded):
-                continue
-            adapter = get_adapter(slot["cli"])
-            res = None
-            for attempt in (0, 1):
-                if tried and reset_to is not None:
-                    gitops.git(cwd, "reset", "-q", "--hard", reset_to)
-                    gitops.git(cwd, "clean", "-fdq")
-                tried = True
-                try:
-                    res = adapter.run(self.sup, role, slot, Path(cwd), prompt, self.timeout)
-                except OSError as e:  # CLI missing or not executable: try the next slot
-                    self.store.log(task_id, "%s: %s/%s cannot start: %s"
-                                   % (key, slot["cli"], slot["model"], e))
-                    break
-                if res.status == RunStatus.OK:
-                    st = self.store.load()
-                    # FINAL is not a task: its slots live under state["final"]
-                    entry = st["final"] if task_id == FINAL else st["tasks"][task_id]
-                    entry["slots"] = dict(entry.get("slots") or {}, **{key: slot})
-                    self.store.save(st)
-                    return res, slot
-                if res.status == RunStatus.AUTH_ERROR or attempt == 1:
-                    break
-                self.store.log(task_id, "%s: %s on %s/%s, retrying once"
-                               % (key, res.status.value, slot["cli"], slot["model"]))
-                if res.status in _RETRY_SAME:
-                    time.sleep(self.backoff_s)
-            self.store.log(task_id, "%s: giving up on %s/%s (%s)"
-                           % (key, slot["cli"], slot["model"],
-                              res.status.value if res else "not started"))
-        raise SlotsExhausted(key)
+
+            def before_retry():
+                gitops.git(cwd, "reset", "-q", "--hard", reset_to)
+                gitops.git(cwd, "clean", "-fdq")
+
+        def entry(st: dict) -> dict:  # FINAL is not a task: its slots live under state["final"]
+            return st["final"] if task_id == FINAL else st["tasks"][task_id]
+
+        def record(event: dict) -> None:
+            st = self.store.load()
+            e = entry(st)
+            e["swaps"] = list(e.get("swaps") or []) + [event]
+            self.store.save(st)
+
+        def persist_unavailable(key: UnavailableKey) -> None:
+            st = self.store.load()
+            st.setdefault("unavailable", []).append(key)
+            self.store.save(st)
+
+        unavailable = {tuple(key) for key in self.store.load().get("unavailable", [])}
+        res, slot = call_with_fallback(self.sup, role, persona, slots, cwd, prompt, self.timeout,
+                                       excluded, self.backoff_s, record=record,
+                                       log=lambda m: self.store.log(task_id, m),
+                                       before_retry=before_retry, read_dirs=read_dirs,
+                                       unavailable=unavailable, on_unavailable=persist_unavailable,
+                                       log_dir=self.run_dir / "tasks" / task_id)
+        st = self.store.load()
+        e = entry(st)
+        e["slots"] = dict(e.get("slots") or {}, **{key: slot})
+        self.store.save(st)
+        return res, slot
 
     # --- helpers ---------------------------------------------------------------
 
@@ -135,12 +185,48 @@ class TaskPipeline:
         text = {r["id"]: r.get("text", "") for r in self.m.get("requirements", [])}
         return _bullets(["%s: %s" % (r, text.get(r, "")) for r in task.get("requirements", [])])
 
-    def _checks(self, wt: Path) -> Tuple[bool, str]:
+    def _checks(self, wt: Path, task_id: str = FINAL) -> Tuple[bool, str]:
+        """Run one batch with a filtered environment and its own private TMPDIR."""
         failures = []
-        for c in self.m["checks"]:
-            r = self.sup.shell(c["cmd"], wt, self.timeout)
-            if r.exit_code != 0 or r.timed_out:
-                failures.append("$ %s\n%s\n%s" % (c["cmd"], r.stdout, r.stderr))
+        root = Path(wt) / GOLDFISH_TMP
+        made = False
+        tmp = None
+        try:
+            try:
+                try:
+                    root.mkdir(mode=0o700)
+                    made = True
+                except FileExistsError:
+                    if root.is_symlink() or not root.is_dir():
+                        raise OSError("temporary path must be a real directory") from None
+                tmp = tempfile.mkdtemp(prefix="check-", dir=root)
+            except OSError as exc:
+                message = "cannot create check directory under %s: %s" % (root, exc)
+                if task_id != FINAL:
+                    raise _TaskFailed(message) from exc
+                return False, message
+            env, notice = check_env_with_notice(tmp)
+            if notice:
+                self.store.log(task_id, notice)
+            for c in self.m["checks"]:
+                r = self.sup.shell(c["cmd"], wt, self.timeout, env=env)
+                if r.exit_code != 0 or r.timed_out:
+                    failures.append("$ %s\n%s\n%s" % (c["cmd"], r.stdout, r.stderr))
+        finally:
+            if tmp is not None:
+                cleanup_error = _remove_check_tree(Path(tmp))
+                if cleanup_error:
+                    self.store.log(task_id, "could not remove check directory %s: %s"
+                                   % (tmp, cleanup_error))
+            if made:
+                try:
+                    root.rmdir()
+                except Exception as exc:
+                    if not isinstance(exc, OSError) or exc.errno not in (
+                            errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+                        self.store.log(task_id, "could not remove check root %s: %s" % (root, exc))
+        if failures and notice:
+            failures.insert(0, notice)
         return not failures, "\n".join(failures)
 
     def _take_submission(self, wt: Path, tdir: Path, n: int) -> str:
@@ -170,9 +256,7 @@ class TaskPipeline:
         task = next(t for t in self.m["tasks"] if t["id"] == task_id)
         try:
             return self._run(task)
-        except SlotsExhausted as e:
-            msg = "no independent model available for %s" % e.role
-        except _TaskFailed as e:
+        except (SlotsExhausted, _TaskFailed) as e:
             msg = str(e)
         self.store.set_task(task_id, state="failed")
         self._note(task_id, msg)
@@ -194,6 +278,8 @@ class TaskPipeline:
         base = gitops.head(self.repo, self.run_branch)
         gitops.add_worktree(self.repo, wt, branch, base)
         self.store.set_task(tid, state="testing", base_sha=base, head_sha=None, rounds=0)
+        if self.m.get("degraded") is True:
+            self._note(tid, "degraded: one family does all writing (tests and code)")
         builders = lineup["builder"]
         _, writer = self.call_slot(tid, "test_writer", None, lineup["test_writer"], wt,
                                    render("test_writer", test_spec=task.get("test_spec", ""),
@@ -207,7 +293,7 @@ class TaskPipeline:
         self.store.set_task(tid, acceptance_files=acc)
         if not acc:
             raise _TaskFailed("test-writer produced no acceptance tests")
-        early = self._checks(wt)[0]
+        early = self._checks(wt, tid)[0]
         self.store.set_task(tid, acc_passed_early=early)  # then a pass proves nothing
         if early:
             self._note(tid, "acceptance tests passed before implementation")
@@ -226,7 +312,7 @@ class TaskPipeline:
         while True:
             # 3. checking, 4. in_review
             self.store.set_task(tid, state="checking")
-            green, findings = self._checks(wt)
+            green, findings = self._checks(wt, tid)
             if green:
                 self.store.set_task(tid, state="in_review")
                 tag = "%d" % rounds if not rebases else "%d.rebase%d" % (rounds, rebases)
@@ -257,24 +343,33 @@ class TaskPipeline:
         tid = task["id"]
         diff_path = tdir / ("diff-%s.patch" % tag)
         diff_path.write_text(gitops.diff(wt, base, "HEAD") + "\n", encoding="utf-8")
+        # what a reviewer may read outside the worktree: only this round's diff and
+        # submission, not the task dir with earlier reviewers' reports
+        review_in = tdir / ("reviewer-input-%s" % tag)
+        shutil.rmtree(str(review_in), ignore_errors=True)
+        review_in.mkdir()
+        shutil.copyfile(str(diff_path), str(review_in / "diff.patch"))
+        (review_in / "submission.md").write_text(submission, encoding="utf-8")
         red_flags = self._red_flags(wt, acc_blobs)
         verdicts, reports = {}, []
         for persona in task["panel"]:
-            blind_dir = None
+            blind_dir, read_dirs = None, [review_in]
             if persona == BLIND:  # outside the repo, nothing but the diff
                 blind_dir = Path(tempfile.mkdtemp(prefix="%s-blind-" % NAME))
                 shutil.copyfile(str(diff_path), str(blind_dir / "diff.patch"))
-                cwd, role = blind_dir, "blind_reviewer"
-                prompt = render("reviewer_blind", diff_path="diff.patch")
+                cwd, role, read_dirs = blind_dir, "blind_reviewer", []
+                prompt = render("reviewer_blind", diff_path="diff.patch",
+                                persona=persona_text(BLIND))
             else:
                 cwd, role = wt, "reviewer"
                 prompt = render("reviewer", persona=persona_text(persona), submission=submission,
-                                diff_path=str(diff_path), red_flags=red_flags, **common)
+                                diff_path=str(review_in / "diff.patch"), red_flags=red_flags,
+                                **common)
             verdict, output = None, ""
             try:
                 for attempt in range(1 + int(self.limits["verdict_retries"])):
                     res, _ = self.call_slot(tid, role, persona, lineup["reviewers"][persona], cwd,
-                                            prompt, authors)
+                                            prompt, authors, read_dirs=read_dirs)
                     output = res.output
                     (tdir / ("review-%s-%d-%s.md" % (tag, attempt, persona))).write_text(
                         output, encoding="utf-8")

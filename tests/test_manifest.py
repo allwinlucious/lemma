@@ -212,6 +212,15 @@ def test_slot_cli_must_be_known(make_manifest):
     assert has(validate(m), "lead", "gpt")
 
 
+@pytest.mark.parametrize("efforts", ["high", [1]])
+def test_efforts_must_be_list_of_strings(make_manifest, efforts):
+    """R12: Malformed effort lists produce a slot-specific problem."""
+    m = make_manifest()
+    m["lineup"]["T1"]["builder"][0]["efforts"] = efforts
+    problems = validate(m)
+    assert has(problems, "lineup.T1.builder[0]", "efforts"), problems
+
+
 @pytest.mark.parametrize("repo", ["relative/repo", "./repo", "~/repo", 5])
 def test_repo_must_be_absolute(make_manifest, repo):
     assert has(validate(make_manifest(repo=repo)), "repo", "absolute")
@@ -244,3 +253,23 @@ def test_bad_limit_values_rejected(make_manifest, key, value):
 
 def test_limits_must_be_object(make_manifest):
     assert has(validate(make_manifest(limits=[2])), "limits")
+
+
+# --- Plan 2: degraded mode ---
+
+def test_degraded_skips_independence_and_must_be_bool(make_manifest):
+    m = make_manifest()
+    m["lineup"]["T1"]["test_writer"][0]["family"] = "gpt"
+    m["lineup"]["T1"]["reviewers"]["tests_ci"][0]["family"] = "gpt"
+    m["lineup"]["_final"]["test_writer"][0]["family"] = "claude"
+    assert has(validate(m), "independence")
+    m["degraded"] = True
+    assert has(validate(m), "degraded requires the edit roles to span one family")
+    for slot in (m["lineup"]["T1"]["builder"][0], m["lineup"]["_final"]["test_writer"][0]):
+        slot["family"] = "gpt"
+    # edit roles (builder, test writers) all gpt; lead and reviewers may be any family
+    assert validate(m) == []
+    m["degraded"] = False
+    assert has(validate(m), "independence")
+    m["degraded"] = "yes"
+    assert has(validate(m), "degraded")

@@ -1,5 +1,15 @@
 [
   {
+    "pattern": "fable",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
+    "pattern": "claude-fable-*",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
     "pattern": "claude-opus-*",
     "family": "claude",
     "tier": "strong"
@@ -30,7 +40,27 @@
     "tier": "fast"
   },
   {
+    "pattern": "gemini-*-argon",
+    "family": "gemini",
+    "tier": "strong"
+  },
+  {
+    "pattern": "gemini-*-argon-*",
+    "family": "gemini",
+    "tier": "strong"
+  },
+  {
+    "pattern": "gemini-*-neon",
+    "family": "gemini",
+    "tier": "strong"
+  },
+  {
     "pattern": "gemini-*-neon-*",
+    "family": "gemini",
+    "tier": "strong"
+  },
+  {
+    "pattern": "gemini-*-carbon",
     "family": "gemini",
     "tier": "strong"
   },
@@ -38,6 +68,11 @@
     "pattern": "gemini-*-carbon-*",
     "family": "gemini",
     "tier": "strong"
+  },
+  {
+    "pattern": "gemini-*-hydrogen",
+    "family": "gemini",
+    "tier": "mid"
   },
   {
     "pattern": "gemini-*-hydrogen-*",

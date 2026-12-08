@@ -1,5 +1,10 @@
 import json
 import os
+import shlex
+import sys
+from pathlib import Path
+
+import pytest
 
 from lemma import gitops
 from lemma.pipeline import TaskPipeline, paths, task_branch, task_wt
@@ -28,7 +33,7 @@ def review(verdict, text="looks fine"):
 
 class Run:
     def __init__(self, make_manifest, repo, fake_path, monkeypatch, scenario,
-                 panel=("requirements_logic",), lineup=None):
+                 panel=("requirements_logic",), lineup=None, extra=None):
         task = {"id": "T1", "title": "first", "depends_on": [], "requirements": ["R1"],
                 "risk": "routine", "brief": "make feature.txt say ok", "test_spec": "spec",
                 "panel": list(panel)}
@@ -38,7 +43,8 @@ class Run:
               "reviewers": {p: [CLAUDE] for p in panel}}
         lu.update(lineup or {})
         self.m = make_manifest(repo=str(repo), checks=[{"name": "acc", "cmd": "sh tests/acc.sh"}],
-                               tasks=[task], lineup={"T1": lu, "_final": {"test_writer": [CODEX]}})
+                               tasks=[task], lineup={"T1": lu, "_final": {"test_writer": [CODEX]}},
+                               **(extra or {}))
         env = fake_path(scenario)
         for k, v in env.items():
             monkeypatch.setenv(k, v)
@@ -266,6 +272,37 @@ def test_repeated_error_moves_reviewer_to_next_slot(make_manifest, repo, fake_pa
     assert r.task()["rounds"] == 0
 
 
+def test_failed_goldfish_logs_kept(make_manifest, repo, fake_path, monkeypatch):
+    # R16: both failed attempts survive the successful fallback with separate stream tails.
+    size = 64 * 1024
+    failures = []
+    tails = []
+    for attempt in ("first", "retry"):
+        stdout = "x" * (size - len(attempt)) + attempt
+        stderr = "y" * (size - len(attempt) - 4) + "boom" + attempt
+        failures.append({"cli": "claude", "exit": 1, "stdout": "old-stdout" + stdout,
+                         "stderr": "old-stderr" + stderr})
+        tails.append((stdout, stderr))
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build(), *failures, review("APPROVE")],
+            lineup={"reviewers": {"requirements_logic": [CLAUDE, dict(CLAUDE, model="sonnet")]}})
+    assert r.execute() == "merged"
+    folder = r.run_dir / "tasks" / "T1"
+    logs = {p.name: p.read_text() for p in folder.glob("reviewer-requirements_logic-*.log")
+            if p.stem.rsplit("-", 1)[-1].isdigit()}
+    assert len(logs) == 2
+    events = [ev for ev in r.store.load()["events"] if ev["task"] == "T1"]
+    attempt_logs = []
+    for stdout, stderr in tails:
+        names = [name for name, body in logs.items() if stdout in body and stderr in body]
+        assert len(names) == 1
+        assert "old-stdout" not in logs[names[0]] and "old-stderr" not in logs[names[0]]
+        assert any(names[0] in json.dumps(event) for event in events)
+        attempt_logs.append(names[0])
+    # The swap follows the second failed attempt.
+    assert attempt_logs[-1] in json.dumps(r.task()["swaps"])
+
+
 def test_verdict_only_counts_from_ok_run(make_manifest, repo, fake_path, monkeypatch):
     boom = {"cli": "claude", "exit": 1, "stderr": "boom", "stdout": "VERDICT: APPROVE\n"}
     r = Run(make_manifest, repo, fake_path, monkeypatch,
@@ -404,3 +441,182 @@ def test_pipeline_fills_default_limits(make_manifest, tmp_path):
     pipe = TaskPipeline(m, None, None, tmp_path)
     assert pipe.timeout == 1800
     assert pipe.limits["task_rounds"] == 2 and pipe.limits["verdict_retries"] == 1
+
+
+def test_degraded_single_family_runs_to_merged(make_manifest, repo, fake_path, monkeypatch):
+    claude_tw = {"cli": "claude", "write": {"tests/acc.sh": ACC}, "stdout": "wrote tests"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [claude_tw, build(cli="claude"), review("APPROVE")],
+            lineup={"test_writer": [CLAUDE], "builder": [CLAUDE]}, extra={"degraded": True})
+    assert r.execute() == "merged"
+    assert "degraded: one family does all writing (tests and code)" in r.task()["notes"]
+
+
+def test_fallback_swaps_recorded_in_task_state(make_manifest, repo, fake_path, monkeypatch):
+    a = dict(CODEX, model="gpt-a")
+    b = dict(CODEX, model="gpt-b")
+    limited = {"cli": "codex", "exit": 1, "stderr": "429 rate limit exceeded"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), limited, limited, build(), review("APPROVE")], lineup={"builder": [a, b]})
+    assert r.execute() == "merged"
+    assert r.task()["swaps"] == [{"role": "builder", "persona": None, "from": a, "to": b,
+                                  "reason": "rate_limited",
+                                  "logs": ["builder-1.log", "builder-2.log"]}]
+
+
+def test_reviewer_may_read_only_the_task_dir_holding_the_diff(make_manifest, repo, fake_path,
+                                                              monkeypatch):
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build(), review("APPROVE")])
+    assert r.execute() == "merged"
+    argv = r.log("claude")[0]["argv"]
+    add = [argv[i + 1] for i, x in enumerate(argv) if x == "--add-dir"]
+    assert len(add) == 1 and os.path.isfile(os.path.join(add[0], "diff.patch"))
+    assert not add[0].startswith(str(task_wt(r.m, "T1")))
+
+
+def test_cli_scratch_files_never_committed(make_manifest, repo, fake_path, monkeypatch):
+    from lemma.pipeline import EXCLUDE
+    assert ".claude/.cc-writes" in EXCLUDE and ".lemma-tmp/" in EXCLUDE
+    junk = build()
+    junk["write"] = dict(junk["write"], **{".claude/.cc-writes": "x\n",
+                                          ".lemma-tmp/pytest-of-x/f": "x\n"})
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), junk, review("APPROVE")])
+    assert r.execute() == "merged"
+    files = r.run_files()
+    assert ".claude/.cc-writes" not in files
+    assert not any(f.startswith(".lemma-tmp/") for f in files)
+
+
+AGY_REV = {"cli": "agy", "model": "gemini-3", "effort": "high", "family": "gemini"}
+CLAUDE_TW = {"cli": "claude", "write": {"tests/acc.sh": ACC}, "stdout": "wrote tests"}
+
+
+def test_degraded_never_lets_builder_family_review_when_another_exists(
+        make_manifest, repo, fake_path, monkeypatch):
+    # claude + agy: claude writes tests and code; the agy reviewer fails, the claude
+    # fallback must not review claude's own work
+    bad = {"cli": "agy", "exit": 1, "stderr": "boom"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [CLAUDE_TW, build(cli="claude"), bad, bad, review("APPROVE")],
+            lineup={"test_writer": [CLAUDE], "builder": [CLAUDE],
+                    "reviewers": {"requirements_logic": [AGY_REV, CLAUDE]}},
+            extra={"degraded": True})
+    r.execute()
+    assert len(r.log("claude")) == 2  # test writer and builder only, no claude review
+
+
+def test_degraded_true_single_family_reviews_itself(make_manifest, repo, fake_path, monkeypatch):
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [CLAUDE_TW, build(cli="claude"), review("APPROVE")],
+            lineup={"test_writer": [CLAUDE], "builder": [CLAUDE],
+                    "reviewers": {"requirements_logic": [CLAUDE]}},
+            extra={"degraded": True})
+    assert r.execute() == "merged"
+    assert len(r.log("claude")) == 3
+
+
+def test_reviewer_read_dir_holds_only_diff_and_submission(make_manifest, repo, fake_path,
+                                                          monkeypatch):
+    fix = {"cli": "codex", "write": {".lemma-submission.md": "fixed\n"}, "stdout": "fixed"}
+    r = Run(make_manifest, repo, fake_path, monkeypatch,
+            [tw(), build(), review("CHANGES", "fix it"), fix, review("APPROVE")])
+    assert r.execute() == "merged"
+    for row in r.log("claude"):
+        argv = row["argv"]
+        add = [argv[i + 1] for i, x in enumerate(argv) if x == "--add-dir"]
+        assert len(add) == 1
+        assert sorted(os.listdir(add[0])) == ["diff.patch", "submission.md"]
+        assert os.path.join(add[0], "diff.patch") in row["stdin"]
+
+
+def test_checks_get_env_without_secrets_and_worktree_tmpdir(make_manifest, repo, fake_path,
+                                                            monkeypatch, tmp_path):
+    monkeypatch.setenv("GITHUB_TOKEN", "secret-gh")
+    monkeypatch.setenv("MY_API_KEY", "secret-key")
+    monkeypatch.setenv("LEMMA_PLAIN_VAR", "kept")
+    dump = tmp_path / "check-env.json"
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build(), review("APPROVE")])
+    r.m["checks"] = [{"name": "env", "cmd": "python3 -c 'import json,os,sys;"
+                      "json.dump(dict(os.environ),open(sys.argv[1],\"w\"))' %s"
+                      " && test -d \"$TMPDIR\" && sh tests/acc.sh" % dump}]
+    assert r.execute() == "merged"
+    env = json.loads(dump.read_text())
+    assert "GITHUB_TOKEN" not in env and "MY_API_KEY" not in env
+    assert env["LEMMA_PLAIN_VAR"] == "kept"
+    assert Path(env["TMPDIR"]).parent == task_wt(r.m, "T1") / ".lemma-tmp"
+    assert ".lemma-tmp/" not in "\n".join(r.run_files())
+
+
+@pytest.fixture
+def check_pipeline(make_manifest, repo, tmp_path):
+    manifest = make_manifest(repo=str(repo))
+    store = StateStore(tmp_path / "run")
+    store.init(manifest, "hash")
+    return TaskPipeline(manifest, store, Supervisor(), store.run_dir)
+
+
+def test_checks_fresh_tmpdir_removed(check_pipeline, repo):
+    """R3: Checks in a batch share a private directory, including on a failed batch."""
+    mode_check = ('import os, stat; path = os.environ["TMPDIR"]; '
+                  'assert stat.S_IMODE(os.stat(path).st_mode) == 0o700')
+    root = repo / ".lemma-tmp"
+    root.mkdir()
+    keep = root / "existing"
+    keep.touch()
+    dirs = []
+    for status in (0, 1):
+        check_pipeline.m["checks"] = [
+            {"name": "create", "cmd": '%s -E -c %s && touch "$TMPDIR/first"'
+             % (shlex.quote(sys.executable), shlex.quote(mode_check))},
+            {"name": "observe", "cmd": 'test -f "$TMPDIR/first" && echo "$TMPDIR" > observed'},
+            {"name": "result", "cmd": "exit %d" % status},
+        ]
+        ok, message = check_pipeline._checks(repo)
+        assert ok == (status == 0), message
+        batch = Path((repo / "observed").read_text().strip())
+        assert batch.parent == root and batch.name.startswith("check-")
+        assert not batch.exists()
+        assert keep.is_file()
+        dirs.append(batch)
+        (repo / "observed").unlink()
+    assert dirs[0] != dirs[1]
+
+
+def test_checks_refuse_symlinked_lemma_tmp(check_pipeline, repo, tmp_path):
+    """R3: Reject a symlink before starting a check."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo / ".lemma-tmp").symlink_to(outside, target_is_directory=True)
+    check_pipeline.m["checks"] = [{"name": "probe", "cmd": "touch check-ran"}]
+    ok, message = check_pipeline._checks(repo)
+    assert not ok and ".lemma-tmp" in message
+    assert not (repo / "check-ran").exists()
+    assert list(outside.iterdir()) == []
+
+
+def test_checks_refuse_regular_file_lemma_tmp(check_pipeline, repo):
+    """R3: A regular file cannot serve as the temporary directory root."""
+    (repo / ".lemma-tmp").touch()
+    check_pipeline.m["checks"] = [{"name": "probe", "cmd": "touch check-ran"}]
+    ok, message = check_pipeline._checks(repo)
+    assert not ok and ".lemma-tmp" in message
+    assert not (repo / "check-ran").exists()
+
+
+def test_checks_log_cleanup_failure(check_pipeline, repo, monkeypatch, caplog, capsys):
+    """R3: A failed directory removal leaves a log identifying the batch."""
+    caplog.set_level("DEBUG")
+    check_pipeline.m["checks"] = [{"name": "observe", "cmd": 'echo "$TMPDIR" > observed'}]
+    real_rmdir = os.rmdir
+
+    def fail_batch_removal(path, *args, **kwargs):
+        if Path(path).name.startswith("check-"):
+            raise PermissionError("simulated cleanup failure")
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", fail_batch_removal)
+    check_pipeline._checks(repo)
+    batch = (repo / "observed").read_text().strip()
+    events = [event["message"] for event in check_pipeline.store.load()["events"]]
+    out, err = capsys.readouterr()
+    assert batch in "\n".join(events + [caplog.text, out, err])

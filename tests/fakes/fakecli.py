@@ -38,6 +38,9 @@ def main():
     if step.get("pidfile"):
         with open(step["pidfile"], "w") as f:
             f.write(str(os.getpid()))
+    if step.get("dump_env"):
+        with open(step["dump_env"], "w") as f:
+            json.dump(dict(os.environ), f)
     if step.get("sleep"):
         time.sleep(step["sleep"])
     def write(files):

@@ -6,6 +6,7 @@ from typing import List
 
 from . import gitops
 from .pipeline import paths, task_branch, task_wt
+from .slots import slot_name
 
 
 def _cell(value) -> str:
@@ -73,7 +74,26 @@ def write_report(manifest: dict, state: dict, run_dir: Path) -> Path:
                 r["id"], t["id"], ", ".join(st.get("acceptance_files") or []), status)))
     out.append("")
 
-    out += ["## Degraded", "", "None: v1 fails a review rather than lose independence.", ""]
+    out += ["## Swaps", ""]
+    entries = [(t["id"], tasks.get(t["id"]) or {}) for t in manifest["tasks"]]
+    entries.append(("final", final))
+    swaps = [(tid, ev) for tid, entry in entries for ev in entry.get("swaps") or []]
+    if swaps:
+        out += ["| Task | Role | From | To | Reason |", "|---|---|---|---|---|"]
+        for tid, ev in swaps:
+            role = ev.get("role", "")
+            if ev.get("persona"):
+                role = "%s:%s" % (role, ev["persona"])
+            out.append("| %s |" % " | ".join(_cell(c) for c in (
+                tid, role, slot_name(ev["from"]), slot_name(ev["to"]), ev.get("reason", ""))))
+    else:
+        out.append("None.")
+    out.append("")
+
+    out += ["## Degraded", "",
+            ("Degraded: one family does all writing (tests and code); reviewers come from "
+             "another family when the lineup has one."
+             if manifest.get("degraded") is True else "None."), ""]
 
     p = paths(manifest)
     left = []

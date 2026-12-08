@@ -1,0 +1,129 @@
+import json
+import os
+import subprocess
+import sys
+
+from lemma import config
+from lemma.manifest import DEFAULT_LIMITS
+
+
+def w(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else json.dumps(data))
+
+
+def test_defaults_when_no_files(tmp_path):
+    cfg, problems = config.load_config(tmp_path / "repo", tmp_path / "none.json")
+    assert cfg == config.DEFAULTS and problems == []
+    assert cfg["limits"] == DEFAULT_LIMITS
+    cfg["limits"]["task_rounds"] = 99
+    assert config.DEFAULTS["limits"]["task_rounds"] == DEFAULT_LIMITS["task_rounds"]
+
+
+def test_repo_overrides_user_overrides_defaults(tmp_path):
+    user = tmp_path / "u.json"
+    repo = tmp_path / "repo"
+    w(user, {"merge": "manual", "limits": {"task_rounds": 5, "run_repairs": 4},
+             "pin": {"builder": ["m1"]}, "ban_families": ["x"]})
+    w(repo / ".lemma" / "config.json", {"limits": {"task_rounds": 3}, "ponytail": False,
+                                         "efforts": {"high": "xhigh"}})
+    cfg, problems = config.load_config(repo, user)
+    assert problems == []
+    assert cfg["merge"] == "manual" and cfg["ponytail"] is False
+    assert cfg["limits"] == dict(DEFAULT_LIMITS, task_rounds=3, run_repairs=4)
+    assert cfg["efforts"] == {"trivial": "low", "routine": "medium", "high": "xhigh"}
+    assert cfg["pin"] == {"builder": ["m1"]} and cfg["ban_families"] == ["x"]
+
+
+def test_invalid_values_reported_not_raised(tmp_path):
+    user = tmp_path / "u.json"
+    repo = tmp_path / "repo"
+    w(user, "{not json")
+    w(repo / ".lemma" / "config.json",
+      {"merge": "sometimes", "bogus": 1, "ponytail": "yes", "ban_models": "x",
+       "efforts": {"high": "efforts.high", "weird": "low"}, "pin": {"janitor": ["m"], "builder": "m"},
+       "limits": {"task_rounds": "2", "nope": 1}, "score_max_age_days": 0})
+    cfg, problems = config.load_config(repo, user)
+    assert cfg == config.DEFAULTS
+    text = "\n".join(problems)
+    for needle in ("invalid JSON", "merge", "bogus", "ponytail", "ban_models", "efforts.high",
+                   "weird", "janitor", "pin.builder", "task_rounds", "nope", "score_max_age_days"):
+        assert needle in text
+    w(repo / ".lemma" / "config.json", [1])
+    assert config.load_config(repo, user)[1][-1].endswith("top level must be an object")
+
+
+def test_xdg_config_home_respected(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    w(tmp_path / "xdg" / "lemma" / "config.json", {"merge": "manual"})
+    cfg, problems = config.load_config(None)
+    assert cfg["merge"] == "manual" and problems == []
+
+
+def test_limits_message_uses_minimum(tmp_path):
+    w(tmp_path / "u.json", {"limits": {"task_rounds": 0, "verdict_retries": -1}})
+    _, problems = config.load_config(None, tmp_path / "u.json")
+    text = "\n".join(problems)
+    assert "limits.task_rounds must be an integer >= 1" in text
+    assert "limits.verdict_retries must be an integer >= 0" in text
+
+
+def test_pins_for_roles_lineup_never_reads_are_rejected(tmp_path):
+    w(tmp_path / "u.json", {"pin": {"fixer": ["m"], "lead": ["m"], "plan_reviewer": ["m"],
+                                    "builder": ["m"], "test_writer": ["m"], "reviewer": ["m"],
+                                    "blind_reviewer": ["m"]}})
+    cfg, problems = config.load_config(None, tmp_path / "u.json")
+    assert sorted(cfg["pin"]) == ["blind_reviewer", "builder", "reviewer", "test_writer"]
+    text = "\n".join(problems)
+    for role in ("fixer", "lead", "plan_reviewer"):
+        assert "pin role %r" % role in text
+
+
+
+def test_utf8_readers_under_ascii_locale(tmp_path, make_manifest):
+    """R12: Readers decode UTF-8 even when Python defaults to ASCII."""
+    score_data = {"models": {"modèle": {"reasoning": 42}}}
+    config_data = {"ban_models": ["modèle"]}
+    manifest_data = make_manifest()
+    manifest_data["tasks"][0]["title"] = "Réparer le café"
+    for name, data in (("scores", score_data), ("config", config_data), ("run", manifest_data)):
+        (tmp_path / (name + ".json")).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    output = 'title = "Réparer le café"\n'
+    (tmp_path / "output.toml").write_text(output, encoding="utf-8")
+    (tmp_path / "invalid.txt").write_bytes(output.encode("utf-8") + b"\xff")
+
+    script = """
+import codecs
+import json
+import locale
+import sys
+from pathlib import Path
+
+from lemma import config, manifest, scores
+from lemma.adapters.codex import CodexAdapter
+from lemma.proc import Result
+
+assert codecs.lookup(locale.getpreferredencoding(False)).name == "ascii"
+assert sys.stdout.encoding == "ascii"
+directory = Path(sys.argv[1])
+problems = []
+raw = Result(exit_code=0, stdout="fallback", stderr="", timed_out=False, duration_s=0)
+adapter = CodexAdapter()
+print(json.dumps({
+    "scores": scores._read(directory / "scores.json"),
+    "config": config._read(directory / "config.json", problems),
+    "config_problems": problems,
+    "manifest": manifest.load_manifest(directory / "run.json"),
+    "codex": adapter.read_output(raw, directory / "output.toml"),
+    "codex_invalid": adapter.read_output(raw, directory / "invalid.txt"),
+}))
+"""
+    env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="ascii", PYTHONUTF8="0",
+               PYTHONCOERCECLOCALE="0")
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=env,
+                            capture_output=True, encoding="ascii", errors="backslashreplace", timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "scores": score_data, "config": config_data, "config_problems": [],
+        "manifest": manifest_data, "codex": output, "codex_invalid": output + "\ufffd",
+    }

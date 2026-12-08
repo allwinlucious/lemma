@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -67,6 +68,9 @@ class Supervisor:
         self._lock = threading.RLock()
         self._live: Dict[int, subprocess.Popen] = {}
         self._closed = False
+        self._stop_watch = threading.Event()
+        self._watcher: Optional[threading.Thread] = None
+        self._handlers = {}
         # Invariant: while a thread is spawning, a child may exist that is not yet
         # in _live. A signal handled on that same thread in that window is deferred
         # (_pending_exit) and acted on by run() right after registration, so
@@ -102,11 +106,7 @@ class Supervisor:
 
     # --- running ---------------------------------------------------------
 
-    def run(self, argv: List[str], cwd: Path, timeout_s: float,
-            stdin: Optional[str] = None, env: Optional[dict] = None) -> Result:
-        """Run argv in its own process group. `env` is merged over os.environ."""
-        full_env = None if env is None else {**os.environ, **env}
-        start = time.monotonic()
+    def _spawn(self, argv, cwd, env, stdin, stderr):
         try:
             with self._lock:
                 if self._closed:
@@ -114,9 +114,8 @@ class Supervisor:
                 self._spawning = threading.get_ident()
                 try:
                     proc = subprocess.Popen(
-                        argv, cwd=str(cwd), env=full_env,
-                        stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        argv, cwd=str(cwd), env=env, stdin=stdin,
+                        stdout=subprocess.PIPE, stderr=stderr,
                         start_new_session=True)
                     pgid = proc.pid  # session leader: pgid == pid
                     self._live[pgid] = proc
@@ -126,6 +125,43 @@ class Supervisor:
             if self._pending_exit:  # a signal was deferred during spawn
                 self.kill_all()
                 sys.exit(EXIT_KILLED)
+        return proc
+
+    def _forget(self, pgid: int) -> None:
+        with self._lock:
+            self._live.pop(pgid, None)
+            closed = self._closed
+        if closed:
+            # A caller must not act on a result from a child we killed on shutdown.
+            self.kill_all()
+            sys.exit(EXIT_KILLED)
+
+    @contextmanager
+    def piped(self, argv: List[str], cwd: Path, env: dict):
+        """Supervise a stdin/stdout exchange; the caller sets its deadline."""
+        proc = self._spawn(argv, cwd, env, subprocess.PIPE, subprocess.DEVNULL)
+        try:
+            yield proc
+        finally:
+            try:
+                self._terminate({proc.pid: proc})
+                proc.wait()
+                proc.stdin.close()
+                proc.stdout.close()
+            finally:
+                self._forget(proc.pid)
+
+    def run(self, argv: List[str], cwd: Path, timeout_s: float,
+            stdin: Optional[str] = None, env: Optional[dict] = None,
+            replace_env: bool = False) -> Result:
+        """Run argv in its own process group. `env` is merged over os.environ, or is the
+        whole environment when `replace_env`."""
+        full_env = env if replace_env else (None if env is None else {**os.environ, **env})
+        start = time.monotonic()
+        proc = self._spawn(argv, cwd, full_env,
+                           subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                           subprocess.PIPE)
+        pgid = proc.pid
         timed_out = False
         try:
             data = stdin.encode() if stdin is not None else None
@@ -147,15 +183,7 @@ class Supervisor:
             if not timed_out and _group_alive(pgid):
                 self._terminate({pgid: proc})  # stragglers left in the group
         finally:
-            with self._lock:
-                self._live.pop(pgid, None)
-                closed = self._closed
-        if closed:
-            # Shut down from another thread (parent died): this result comes from a child we
-            # killed. Returning it would let the caller act on it (e.g. mark a task failed)
-            # before the process exits, so make sure every group is gone and exit instead.
-            self.kill_all()
-            sys.exit(EXIT_KILLED)
+            self._forget(pgid)
         return Result(
             exit_code=proc.returncode,
             stdout=(out or b"").decode("utf-8", errors="replace"),
@@ -163,8 +191,11 @@ class Supervisor:
             timed_out=timed_out,
             duration_s=time.monotonic() - start)
 
-    def shell(self, cmd: str, cwd: Path, timeout_s: float) -> Result:
-        return self.run(["/bin/sh", "-c", cmd], cwd, timeout_s)
+    def shell(self, cmd: str, cwd: Path, timeout_s: float,
+              env: Optional[dict] = None) -> Result:
+        """Run cmd with /bin/sh; env, when given, is the whole environment."""
+        return self.run(["/bin/sh", "-c", cmd], cwd, timeout_s, env=env,
+                        replace_env=env is not None)
 
     # --- lifetime ----------------------------------------------------------
 
@@ -181,15 +212,33 @@ class Supervisor:
 
         Must be called from the main thread (signal handlers live there).
         """
+        if self._watcher is not None:
+            return
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            signal.signal(sig, self._on_signal)
-        ppid = os.getppid()
+            self._handlers[sig] = signal.signal(sig, self._on_signal)
+        getppid = os.getppid
+        ppid = getppid()
 
         def watch():
-            while True:
-                if os.getppid() != ppid or not _pid_alive(self.parent_pid):
+            while not self._stop_watch.is_set():
+                if getppid() != ppid or not _pid_alive(self.parent_pid):
                     self.kill_all()
                     os._exit(EXIT_KILLED)  # sys.exit would only end this thread
-                time.sleep(self.poll_s)
+                self._stop_watch.wait(self.poll_s)
 
-        threading.Thread(target=watch, name="lemma-parent-watch", daemon=True).start()
+        self._watcher = threading.Thread(target=watch, name="lemma-parent-watch", daemon=True)
+        self._watcher.start()
+
+    def close(self) -> None:
+        """Stop an installed watcher and restore signal handlers on the main thread."""
+        if self._watcher is None:
+            return
+        self._stop_watch.set()
+        self._watcher.join()
+        try:
+            self.kill_all()
+        finally:
+            for sig, handler in self._handlers.items():
+                signal.signal(sig, handler)
+            self._watcher = None
+            self._handlers.clear()

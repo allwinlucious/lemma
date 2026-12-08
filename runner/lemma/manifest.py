@@ -62,6 +62,9 @@ def _slot_list(label, slots, problems):
             if s["cli"] not in CLIS:
                 problems.append("%s[%d]: cli %r must be one of %s"
                                 % (label, i, s["cli"], "|".join(CLIS)))
+            eff = s.get("efforts", [])
+            if not isinstance(eff, list) or not all(isinstance(e, str) for e in eff):
+                problems.append("%s[%d]: efforts must be a list of strings" % (label, i))
             good.append(s)
     return good
 
@@ -111,7 +114,7 @@ def _strs(label, items, problems):
     return out
 
 
-def _check_lineup_task(tid, t, entry, problems):
+def _check_lineup_task(tid, t, entry, problems, degraded=False):
     builders = []
     if "builder" in entry:
         builders = _slot_list("lineup.%s.builder" % tid, entry["builder"], problems)
@@ -122,7 +125,8 @@ def _check_lineup_task(tid, t, entry, problems):
         writers = _slot_list("lineup.%s.test_writer" % tid, entry["test_writer"], problems)
     else:
         problems.append("lineup.%s.test_writer is missing" % tid)
-    bfam = builders[0]["family"] if builders else None
+    # degraded (one family does all writing): independence is relaxed, reported elsewhere
+    bfam = builders[0]["family"] if builders and not degraded else None
     for s in writers:
         if s["family"] == bfam:
             problems.append("independence: lineup.%s.test_writer family %s equals builder family" % (tid, bfam))
@@ -225,6 +229,11 @@ def validate(data):
     if _find_cycle(deps):
         problems.append("tasks have a dependency cycle")
 
+    degraded = data.get("degraded", False)
+    if not isinstance(degraded, bool):
+        problems.append("degraded must be true or false")
+        degraded = False
+
     lineup = data.get("lineup")
     if not isinstance(lineup, dict):
         problems.append("lineup must be an object")
@@ -237,13 +246,27 @@ def validate(data):
         if not isinstance(entry, dict):
             problems.append("lineup.%s is missing or not an object" % tid)
             continue
-        _check_lineup_task(tid, t, entry, problems)
+        _check_lineup_task(tid, t, entry, problems, degraded)
+    if degraded:
+        # degraded = one family does all writing: the edit roles (builders, so fixers, and
+        # test writers incl. _final) span exactly one family; lead and reviewers may be any
+        fams = set()
+        for entry in lineup.values():
+            if not isinstance(entry, dict):
+                continue
+            for slots in (entry.get("builder"), entry.get("test_writer")):
+                for sl in slots if isinstance(slots, list) else []:
+                    if isinstance(sl, dict):
+                        fams.add(sl.get("family"))
+        if len(fams) > 1:
+            problems.append("degraded requires the edit roles to span one family, got %s"
+                            % ", ".join(sorted(str(f) for f in fams)))
     final = lineup.get("_final")
     if not isinstance(final, dict) or "test_writer" not in final:
         problems.append("lineup._final.test_writer is required")
     else:
         for s in _slot_list("lineup._final.test_writer", final["test_writer"], problems):
-            if s["family"] == lead_fam:
+            if s["family"] == lead_fam and not degraded:
                 problems.append("independence: lineup._final.test_writer family %s equals lead family"
                                 % lead_fam)
     return problems
@@ -252,7 +275,7 @@ def validate(data):
 def load_manifest(path):
     path = Path(path)
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise ManifestError("cannot read %s: %s" % (path, e))
     if not isinstance(data, dict):

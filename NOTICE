@@ -1,0 +1,14 @@
+Lemma
+Copyright 2026 allwinlucious
+
+Lemma is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Credits:
+
+- google/elephant-goldfish-model (Apache 2.0): the pattern and the plan personas are adapted from it.
+- yeameen/claude-code-review-council (MIT): the code review personas are adapted from it.
+- DietrichGebert/ponytail (MIT): the builder style principle.
+- addyosmani/agent-skills: CI ideas.
+- LiveBench (CC BY 4.0, https://livebench.ai/): benchmark scores in data/livebench.json.
+
+Lemma is not affiliated with Google, Anthropic or OpenAI.

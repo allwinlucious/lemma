@@ -6,18 +6,7 @@ from string import Template
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 PONYTAIL_ROLES = ("builder", "fixer")
-
-PERSONAS = {
-    "requirements_logic": "Requirements and logic: does the change do exactly what the task and "
-                          "its requirements ask, with correct logic on every path?",
-    "regression": "Regressions: could this change break existing behaviour, callers or data?",
-    "robustness_blind": "Robustness: error handling, edge cases, resource leaks, silent failures.",
-    "security": "Security: injection, unsafe input handling, secrets, permissions, path traversal.",
-    "tests_ci": "Tests and CI: do the tests really prove the requirements, are they deterministic, "
-                "and will the checks stay green?",
-    "design": "Design: is the change simple, consistent with the codebase and easy to change later?",
-    "performance": "Performance: needless work, bad complexity, blocking calls, memory growth.",
-}
+PERSONA_DIRS = {"code": "personas", "plan": "plan_personas"}
 
 
 def _read(name: str) -> str:
@@ -31,5 +20,9 @@ def render(name: str, **fields) -> str:
     return Template(text).safe_substitute(fields)
 
 
-def persona_text(persona: str) -> str:
-    return PERSONAS.get(persona, persona)
+def persona_text(name: str, kind: str = "code") -> str:
+    """The persona's lane, from prompts/personas/<name>.md or prompts/plan_personas/<name>.md."""
+    if kind not in PERSONA_DIRS:
+        raise ValueError("unknown persona kind: %r" % kind)
+    path = PROMPTS_DIR / PERSONA_DIRS[kind] / ("%s.md" % name)
+    return path.read_text(encoding="utf-8").strip()
