@@ -59,8 +59,8 @@ def _missing_word(cmd: str, repo: Path, path: Optional[str]) -> Optional[str]:
         lex.whitespace_split = True
         words = deque()
         for word in lex:
-            if word == ");;":
-                words.extend((")", ";;"))
+            if word in (");;", ";;(", ");;("):
+                words.extend(word.replace(";;", " ;; ").split())
             else:
                 words.append(word)
     except ValueError:
@@ -151,10 +151,16 @@ def preflight(manifest: dict, sup, discovered: Optional[dict] = None) -> List[st
             problems.append("%s: %s is not installed or not signed in" % (label, s["cli"]))
             continue
         if s["cli"] == "agy":
-            base = _AGY_EFFORT_SUFFIX.sub("", s["model"])
-            effort = s["effort"]
-            model_id = "%s-%s" % (base, effort)
-            if not any(m.id == model_id or (m.base == base and effort in m.efforts) for m in models):
+            model_id = s["model"]
+            if model_id == s.get("bare_model"):
+                offered = any(m.id == model_id and not m.efforts for m in models)
+            else:
+                base = _AGY_EFFORT_SUFFIX.sub("", model_id)
+                effort = s["effort"]
+                model_id = "%s-%s" % (base, effort)
+                offered = any(m.id == model_id or (m.base == base and effort in m.efforts)
+                              for m in models)
+            if not offered:
                 problems.append("%s: model %s is not offered by agy" % (label, model_id))
         elif not _offered(s["model"], models):
             problems.append("%s: model %s is not offered by %s" % (label, s["model"], s["cli"]))
