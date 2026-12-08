@@ -1,4 +1,6 @@
 import copy
+import json
+import warnings
 
 import pytest
 
@@ -281,7 +283,7 @@ def test_limits_optional_with_defaults(make_manifest):
     m = make_manifest()
     del m["limits"]
     assert validate(m) == []
-    assert limits(m) == {"task_rounds": 2, "run_repairs": 2, "verdict_retries": 1,
+    assert limits(m) == {"task_rounds": 2, "verdict_retries": 1,
                          "goldfish_timeout_s": 1800}
     assert DEFAULT_LIMITS == limits(m)
 
@@ -289,12 +291,12 @@ def test_limits_optional_with_defaults(make_manifest):
 def test_limits_partial_fills_defaults(make_manifest):
     m = make_manifest(limits={"task_rounds": 5, "verdict_retries": 0})
     assert validate(m) == []
-    assert limits(m) == {"task_rounds": 5, "run_repairs": 2, "verdict_retries": 0,
+    assert limits(m) == {"task_rounds": 5, "verdict_retries": 0,
                          "goldfish_timeout_s": 1800}
 
 
 @pytest.mark.parametrize("key,value", [("task_rounds", 0), ("task_rounds", -1),
-                                       ("run_repairs", 0), ("goldfish_timeout_s", 0),
+                                       ("goldfish_timeout_s", 0),
                                        ("goldfish_timeout_s", "1800"), ("task_rounds", 1.5),
                                        ("task_rounds", True), ("verdict_retries", -1),
                                        ("verdict_retries", None)])
@@ -304,6 +306,56 @@ def test_bad_limit_values_rejected(make_manifest, key, value):
 
 def test_limits_must_be_object(make_manifest):
     assert has(validate(make_manifest(limits=[2])), "limits")
+
+
+@pytest.mark.parametrize("bad", ["Auto", "MANUAL", "auto ", " manual", "never", "pr", "",
+                                 None, True, False, 1, ["auto"]])
+def test_merge_mode_must_be_exact(make_manifest, tmp_path, bad):
+    """R7: manifest validation rejects any merge value other than 'auto' or 'manual'."""
+    assert validate(make_manifest(merge="auto")) == []
+    assert validate(make_manifest(merge="manual")) == []
+    problems = validate(make_manifest(merge=bad))
+    assert has(problems, "merge"), (bad, problems)
+    p = tmp_path / "run.json"
+    p.write_text(json.dumps(make_manifest(merge=bad)), encoding="utf-8")
+    with pytest.raises(ManifestError, match="merge"):
+        load_manifest(p)
+
+
+def test_old_manifest_with_run_repairs_loads_and_is_ignored(make_manifest, tmp_path,
+                                                            capsys, caplog):
+    """R9: run_repairs is removed from defaults; old manifests still load and ignore it with a note."""
+    assert "run_repairs" not in DEFAULT_LIMITS
+
+    clean = make_manifest(limits={"task_rounds": 2, "verdict_retries": 1,
+                                  "goldfish_timeout_s": 1800})
+    clean_path = tmp_path / "clean.json"
+    clean_path.write_text(json.dumps(clean), encoding="utf-8")
+    caplog.set_level("DEBUG")
+    loaded_clean = load_manifest(clean_path)
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "run_repairs" not in limits(loaded_clean)
+    assert "run_repairs" not in err and "run_repairs" not in caplog.text
+
+    old = make_manifest(limits={"task_rounds": 3, "run_repairs": 2,
+                                "verdict_retries": 0, "goldfish_timeout_s": 900})
+    assert validate(old) == []
+    assert validate(make_manifest(limits={"run_repairs": 0})) == []
+    old_path = tmp_path / "old.json"
+    old_path.write_text(json.dumps(old), encoding="utf-8")
+    caplog.clear()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        loaded = load_manifest(old_path)
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert limits(loaded) == {"task_rounds": 3, "verdict_retries": 0,
+                              "goldfish_timeout_s": 900}
+    assert "run_repairs" not in limits(loaded)
+    assert "run_repairs" not in limits(old)
+    notes = "\n".join([err, caplog.text] + [str(w.message) for w in caught])
+    assert "run_repairs" in notes and "ignor" in notes.lower(), notes
 
 
 # --- Plan 2: degraded mode ---
