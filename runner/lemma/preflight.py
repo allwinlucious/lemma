@@ -186,7 +186,9 @@ def _check_remote(manifest: dict, repo: Path, sup, problems: List[str]) -> None:
         host_args = ("--hostname", host) if host else ()
         auth = provider._run(sup, repo, cli, "auth", "status", *host_args)
         if auth.exit_code:
-            problems.append("could not verify that %s is signed in for remote %r" % (cli, name))
+            detail = provider._error(auth, "%s auth status" % cli)
+            problems.append("could not verify that %s is signed in for remote %r: %s"
+                            % (cli, name, detail))
             return
         access = provider.get(remote["provider"], repo, name, sup).permissions()
     except provider.ProviderError as exc:
