@@ -195,7 +195,7 @@ def preflight(manifest: dict, sup, discovered: Optional[dict] = None) -> List[st
         elif s["cli"] == "cursor":
             model_id = CursorAdapter.model_id(s)
             base, _, effort = model_id.rpartition("-")
-            offered = any((m.id == model_id and not m.efforts)
+            offered = any((m.id == model_id and (m.has_bare or not m.efforts))
                           or (m.base == base and effort in m.efforts) for m in models)
             if not offered:
                 problems.append("%s: model %s is not offered by cursor" % (label, model_id))

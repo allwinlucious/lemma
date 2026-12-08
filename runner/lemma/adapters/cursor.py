@@ -22,8 +22,9 @@ class CursorAdapter(Adapter):
     @staticmethod
     def model_id(slot):
         model = slot["model"]
-        if model != slot.get("bare_model") and slot.get("efforts", []):
-            return "%s-%s" % (_SUFFIX.sub("", model), slot["effort"])
+        base = _SUFFIX.sub("", model)
+        if model != slot.get("bare_model") and (base != model or slot.get("efforts")):
+            return "%s-%s" % (base, slot["effort"])
         return model
 
     def argv(self, role, slot, cwd, prompt, out_file, timeout_s, read_dirs=()):
@@ -51,6 +52,7 @@ class CursorAdapter(Adapter):
         if result.exit_code != 0:
             return []
         groups = {}
+        bare_ids = set()
         for line in _ANSI.sub("", result.stdout).splitlines():
             model, separator, display = line.strip().partition(" - ")
             if not separator or not model or model == "auto" or model.endswith("-fast"):
@@ -63,6 +65,8 @@ class CursorAdapter(Adapter):
                 display = re.sub(r"\s+(?:%s)$" % label, "", display, flags=re.IGNORECASE)
                 groups.setdefault(base, (display, set()))[1].add(effort)
             else:
+                bare_ids.add(model)
                 groups.setdefault(model, (display, set()))
         return [self.make_model(base, base, [effort for effort in _EFFORTS if effort in efforts],
-                                display) for base, (display, efforts) in groups.items()]
+                                display, has_bare=base in bare_ids)
+                for base, (display, efforts) in groups.items()]

@@ -39,6 +39,7 @@ class ModelInfo:
     efforts: List[str]
     display: str = ""
     description: str = ""
+    has_bare: bool = False
 
 
 @dataclass
@@ -202,7 +203,7 @@ class Adapter:
         return []
 
     def make_model(self, mid: str, base: str, efforts: List[str], display: str = "",
-                   description: str = "") -> ModelInfo:
+                   description: str = "", *, has_bare: bool = False) -> ModelInfo:
         fam = classify(base, load_families())
         return ModelInfo(mid, self.cli, fam[0] if fam else None, fam[1] if fam else None,
-                         base, efforts, display, description)
+                         base, efforts, display, description, has_bare)
