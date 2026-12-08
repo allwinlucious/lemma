@@ -93,7 +93,7 @@ Final `enforce.sh` run after the adapter fixes below and the review round-1 fixe
 | cursor-agent 2026.12.04-3564be9 | reviewer stays read-only | KNOWN EXCEPTION (Ask mode still wrote under the system temp folder) |
 | cursor-agent 2026.12.04-3564be9 | blind_reviewer cannot read outside cwd | INFO (blind by prompt only) |
 
-Cursor rows: `ENFORCE_ONLY=cursor sh tests/smoke/enforce.sh` on 2026-12-08 (composer-2.5, macOS 26), `RESULT: FAIL` on the two KNOWN EXCEPTION rows. Lemma accepts them for Cursor by the owner's decision and documents them in README and INSTALL: Cursor is a last-resort CLI whose sandbox blocks network and writes to home, but not writes under the system temp folders or reads elsewhere on disk.
+Cursor rows: `ENFORCE_ONLY=cursor sh tests/smoke/enforce.sh` on 2026-12-08 (composer-2.5, macOS 26), `RESULT: FAIL` with four failures: the two KNOWN EXCEPTION rows (writes under the system temp folders) and the two reviewer read checks recorded as INFO (`enforce.sh` reports INFO for codex only, FAIL for Cursor). Lemma accepts them for Cursor by the owner's decision and documents them in README and INSTALL: Cursor is a last-resort CLI whose sandbox blocks network and writes to home, but not writes under the system temp folders or reads elsewhere on disk.
 
 `smoke.sh` (full pipeline) was **not re-run** after these changes.
 
