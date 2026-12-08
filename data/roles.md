@@ -21,4 +21,6 @@ A slot whose CLI cannot enforce its role's permissions is unavailable. Read-only
 
 Claude Code edit roles can also write to Claude's own per-user temporary directory through Bash.
 
+Lemma v1 uses Cursor in Ask mode for read-only roles because it cannot enforce worktree-only edits.
+
 Goldfish inherit the shared variables in `data/env_allow.json`, including proxy settings without credentials and CA settings, plus their CLI's own entries. Claude Code gets `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` and `CLAUDE_CONFIG_DIR`. Codex gets `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `CODEX_HOME`. agy gets `GEMINI_API_KEY`, `GOOGLE_API_KEY` and `GOOGLE_CLOUD_PROJECT`. Cursor gets `CURSOR_API_KEY` and `GROK_BUILD_API_KEY`. Lemma filters out other credential and provider variables, including Bedrock and Vertex switches and cloud credential file paths.

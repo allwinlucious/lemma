@@ -1,6 +1,6 @@
 # Install
 
-You need Python 3.9 or newer, git, and at least two signed-in model CLIs.
+You need Python 3.9 or newer, git, and at least two signed-in model CLIs. Lemma supports Claude Code, Codex, Antigravity (agy), and Cursor.
 
 ## Claude Code
 
@@ -33,6 +33,18 @@ done
 
 ```
 agy plugin install https://github.com/allwinlucious/lemma
+```
+
+## Cursor
+
+Install `cursor-agent` on your PATH and sign in. Lemma v1 uses Cursor in Ask mode for read-only roles such as reviews because it cannot enforce worktree-only edits.
+
+Grok models offered by Cursor belong to the `grok` family for independence checks.
+
+To try eligible models from other CLIs before Cursor, set `last_resort_clis` in your repository's `.lemma/config.json`:
+
+```json
+{"last_resort_clis": ["cursor"]}
 ```
 
 ## Manual
