@@ -39,6 +39,7 @@ class ModelInfo:
     efforts: List[str]
     display: str = ""
     description: str = ""
+    has_bare: bool = False
 
 
 @dataclass
@@ -128,6 +129,7 @@ def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
 
 class Adapter:
     cli = ""
+    binary = ""
 
     def capabilities(self) -> dict:
         """What this CLI can enforce: read_only, worktree_edits, network_off, per_run_grants."""
@@ -186,7 +188,7 @@ class Adapter:
 
     def detect(self, sup: Supervisor) -> DetectInfo:
         try:
-            r = self.probe(sup, [self.cli, "--version"])
+            r = self.probe(sup, [self.binary or self.cli, "--version"])
         except OSError:
             return DetectInfo(False, "", False)
         if r.exit_code != 0:
@@ -201,7 +203,7 @@ class Adapter:
         return []
 
     def make_model(self, mid: str, base: str, efforts: List[str], display: str = "",
-                   description: str = "") -> ModelInfo:
+                   description: str = "", *, has_bare: bool = False) -> ModelInfo:
         fam = classify(base, load_families())
         return ModelInfo(mid, self.cli, fam[0] if fam else None, fam[1] if fam else None,
-                         base, efforts, display, description)
+                         base, efforts, display, description, has_bare)

@@ -11,6 +11,7 @@ from typing import Iterator, List, Optional, Tuple
 
 from lemma.adapters import get_adapter
 from lemma.adapters.agy import _SUFFIX as _AGY_EFFORT_SUFFIX
+from lemma.adapters.cursor import CursorAdapter
 from lemma.discovery import discover
 from lemma.config import load_config
 from lemma.envpolicy import goldfish_env
@@ -191,6 +192,13 @@ def preflight(manifest: dict, sup, discovered: Optional[dict] = None) -> List[st
                               for m in models)
             if not offered:
                 problems.append("%s: model %s is not offered by agy" % (label, model_id))
+        elif s["cli"] == "cursor":
+            model_id = CursorAdapter.model_id(s)
+            base, _, effort = model_id.rpartition("-")
+            offered = any((m.id == model_id and (m.has_bare or not m.efforts))
+                          or (m.base == base and effort in m.efforts) for m in models)
+            if not offered:
+                problems.append("%s: model %s is not offered by cursor" % (label, model_id))
         elif not _offered(s["model"], models):
             problems.append("%s: model %s is not offered by %s" % (label, s["model"], s["cli"]))
         if not get_adapter(s["cli"]).can_enforce(role):

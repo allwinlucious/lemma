@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from lemma.manifest import CLIS
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -100,6 +102,6 @@ def test_docs_list_cli_environment_variables(doc):
     """R11: Document the CLI-specific variables that survive filtering after R1."""
     text = _read(doc)
     allowlist = json.loads(_read("data/env_allow.json"))
-    for cli in ("claude", "codex", "agy"):
+    for cli in CLIS:
         missing = [name for name in allowlist[cli] if not re.search(rf"\b{re.escape(name)}\b", text)]
         assert not missing, f"{doc} omits {cli} environment variables {missing}"

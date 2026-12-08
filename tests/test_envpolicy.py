@@ -5,6 +5,7 @@ import pytest
 
 from lemma.adapters import get_adapter
 from lemma.envpolicy import _load, check_env, goldfish_env
+from lemma.manifest import CLIS
 from lemma.proc import Supervisor
 
 SLOT = {"cli": "claude", "model": "m", "effort": "low", "family": "claude"}
@@ -32,7 +33,7 @@ def test_goldfish_env_drops_provider_switches(cli, blocked):
     assert set(blocked).isdisjoint(_load()[cli])
 
 
-@pytest.mark.parametrize("cli", ["claude", "codex", "agy"])
+@pytest.mark.parametrize("cli", CLIS)
 def test_proxy_and_ca_reach_every_cli(cli):
     """R12: Each CLI gets proxy and CA settings, with provider variables withheld."""
     expected = {"HTTPS_PROXY": "http://proxy.example.invalid:8080", "no_proxy": "localhost,127.0.0.1",
@@ -43,7 +44,7 @@ def test_proxy_and_ca_reach_every_cli(cli):
     assert goldfish_env(cli, {**expected, **provider}) == expected
 
 
-@pytest.mark.parametrize("cli", ["claude", "codex", "agy"])
+@pytest.mark.parametrize("cli", CLIS)
 def test_proxy_with_userinfo_not_forwarded(cli):
     """R1: Forward credential-free proxy settings to each CLI."""
     names = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
@@ -120,3 +121,12 @@ def test_check_env_keeps_ci_context():
     base = dict(context, GITHUB_TOKEN="s", AWS_SECRET_ACCESS_KEY="s")
     assert check_env("/tmp/check", base) == dict(context, TMPDIR="/tmp/check")
     assert set(names + ("AWS_ENDPOINT_URL_*",)) <= set(_load()["check_allow"])
+
+
+def test_cursor_key_only_to_cursor():
+    """R2: CURSOR_API_KEY and GROK_BUILD_API_KEY reach the cursor CLI and no other."""
+    keys = {"CURSOR_API_KEY": "c", "GROK_BUILD_API_KEY": "g"}
+    others = {"ANTHROPIC_API_KEY": "a", "OPENAI_API_KEY": "o", "GEMINI_API_KEY": "m"}
+    assert goldfish_env("cursor", {**keys, **others, "PATH": "/bin"}) == {**keys, "PATH": "/bin"}
+    for cli in ("claude", "codex", "agy"):
+        assert set(keys).isdisjoint(goldfish_env(cli, keys)), cli

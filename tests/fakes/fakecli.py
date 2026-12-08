@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scenario-driven fake of claude/codex/agy. argv[1] is the invoked path (from the shim)."""
+"""Scenario-driven fake of claude/codex/agy/cursor-agent. argv[1] is the invoked path (from the shim)."""
 import json
 import os
 import subprocess

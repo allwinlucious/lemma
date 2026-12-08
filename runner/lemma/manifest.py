@@ -10,7 +10,7 @@ from pathlib import Path
 PERSONAS = ("requirements_logic", "regression", "robustness_blind", "security",
             "tests_ci", "design", "performance")
 SLOT_KEYS = ("cli", "model", "effort", "family")
-CLIS = ("claude", "codex", "agy")
+CLIS = ("claude", "codex", "agy", "cursor")
 DEFAULT_LIMITS = {"task_rounds": 2, "run_repairs": 2, "verdict_retries": 1,
                   "goldfish_timeout_s": 1800}
 

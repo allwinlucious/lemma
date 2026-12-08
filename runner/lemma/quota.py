@@ -157,8 +157,9 @@ def read_quota(sup: Supervisor, clis) -> dict:
     probes = {"agy": _agy, "claude": _claude, "codex": _codex}
     out = {}
     for cli in dict.fromkeys(clis):
+        probe = probes.get(cli)
         try:
-            out[cli] = probes[cli](sup)
+            out[cli] = probe(sup) if probe else {}
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             out[cli] = {"error": str(error)}
     return out

@@ -19,6 +19,7 @@ PANELS = {"trivial": ["requirements_logic"],
                    "tests_ci"]}
 FALLBACKS = 2
 SINGLE_FAMILY_NOTE = "one family does all writing (tests and code)"
+_CURSOR_BARE_EFFORT = "medium"
 
 
 class LineupError(Exception):
@@ -186,7 +187,9 @@ class _Proposer:
         for m in chosen:
             slot = {"cli": m.cli, "model": m.id, "effort": effort(m), "family": m.family,
                     "efforts": list(m.efforts)}
-            if m.cli == "agy" and not m.efforts:
+            if m.cli in ("agy", "cursor") and (
+                    not m.efforts or (m.has_bare and slot["effort"] == _CURSOR_BARE_EFFORT
+                                     and _CURSOR_BARE_EFFORT not in m.efforts)):
                 # Preserve the offered ID independently of the slot's effort metadata.
                 slot["bare_model"] = m.id
             slots.append(slot)
@@ -224,7 +227,10 @@ def propose(tasks: List[dict], lead: dict, available: List[ModelInfo], scores: d
                         avoid=bfam)
 
         def stepped(m, target=target, beff=beff):
-            return step_up_effort(beff, target, m.efforts)
+            offered = m.efforts
+            if m.has_bare and offered and _CURSOR_BARE_EFFORT not in offered:
+                offered = [*offered, _CURSOR_BARE_EFFORT]
+            return step_up_effort(beff, target, offered)
 
         panels[tid] = panel_for(t)
         reviewers = {}
