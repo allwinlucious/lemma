@@ -33,6 +33,13 @@ def test_reviewers_spread_across_regular_cli_families_first():
     assert [s["cli"] for s in reviewers["requirements_logic"]] == ["agy", "cursor"]
     assert [s["cli"] for s in reviewers["tests_ci"]] == ["agy", "cursor"]
 
+    avail = [AVAIL[0], AVAIL[3], model("claude-opus-5-5", "codex", "claude"), GROK]
+    result = lineup.propose([task()], LEAD, avail, GROK_SCORES,
+                            cfg(last_resort_clis=["cursor"]), yes)
+    reviewers = result["lineup"]["T1"]["reviewers"]
+    assert [reviewers[persona][0]["cli"]
+            for persona in ("requirements_logic", "tests_ci")] == ["codex", "agy"]
+
 
 def test_last_resort_order_applies_before_builder_fallback_limit():
     avail = [*AVAIL, model("regular-gpt", "codex", "gpt"),

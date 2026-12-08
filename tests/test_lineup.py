@@ -201,6 +201,12 @@ def test_reviewers_spread_across_families():
     r = lineup.propose([task(risk="high")], LEAD, AVAIL, SCORES, cfg(), yes)
     fams = {v[0]["family"] for v in r["lineup"]["T1"]["reviewers"].values()}
     assert fams == {"gemini"}
+
+    avail = [AVAIL[0], AVAIL[3], model("claude-opus-5-5", "agy", "claude")]
+    r = lineup.propose([task(risk="high")], LEAD, avail, SCORES, cfg(), yes)
+    fams = {v[0]["family"] for v in r["lineup"]["T1"]["reviewers"].values()}
+    assert fams == {"claude", "gemini"}
+
     two = [m for m in AVAIL if m.family != "gemini"]
     with pytest.raises(lineup.LineupError, match="requirements_logic.*orchestrator"):
         lineup.propose([task(risk="high")], LEAD, two, SCORES, cfg(), yes)
