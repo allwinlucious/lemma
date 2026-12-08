@@ -66,7 +66,10 @@ def test_no_bypass_flags_ever(cli):
         assert not any("dangerously" in x or "bypass" in x.lower() for x in a)
         assert "danger-full-access" not in a
         if cli == "cursor":
-            assert _values(a, "--mode") == ["ask"]
+            if role in ROLE_READ_ONLY:
+                assert _values(a, "--mode") == ["ask"] and "--sandbox" not in a
+            else:
+                assert _values(a, "--sandbox") == ["enabled"] and "--mode" not in a
             assert not set(CURSOR_FORBIDDEN) & set(a)
             assert "disabled" not in _values(a, "--sandbox")
 
@@ -166,7 +169,7 @@ def test_capabilities_shape_and_values():
 def test_can_enforce_per_role(cli):
     ad = get_adapter(cli)
     for role in ALL_ROLES:
-        want = not (cli in ("agy", "cursor") and role in ROLE_EDIT)
+        want = not (cli == "agy" and role in ROLE_EDIT)
         assert ad.can_enforce(role) is want, (cli, role)
 
 
@@ -577,15 +580,24 @@ def test_cursor_blind_reviewer_no_add_dir():
     assert _values(a, "--mode") == ["ask"] and _values(a, "--workspace") == ["/w"]
 
 
-def test_cursor_capabilities_no_edits():
-    """R1: read-only only in v1, so no edit role can be enforced."""
+def test_cursor_capabilities_sandboxed_edits():
+    """Edit roles run in Cursor's sandbox (verified on the host), so every role is enforceable."""
     ad = get_adapter("cursor")
     assert ad.cli == "cursor"
     caps = ad.capabilities()
     assert set(caps) == CAPS and all(isinstance(v, bool) for v in caps.values())
-    assert caps["read_only"] is True and caps["worktree_edits"] is False
+    assert caps["read_only"] is True and caps["worktree_edits"] is True
+    assert caps["network_off"] is True
     for role in ALL_ROLES:
-        assert ad.can_enforce(role) is (role in ROLE_READ_ONLY), role
+        assert ad.can_enforce(role) is True, role
+
+
+def test_cursor_edit_roles_use_sandbox_not_ask_mode():
+    for role in ("builder", "fixer", "test_writer"):
+        a, _ = _cursor_argv(role)
+        assert _values(a, "--sandbox") == ["enabled"], role
+        assert "--mode" not in a and not set(CURSOR_FORBIDDEN) & set(a), role
+        assert _values(a, "--workspace") == ["/w"], role
 
 
 def test_cursor_run_invokes_cursor_agent(tmp_path, fake_path):
