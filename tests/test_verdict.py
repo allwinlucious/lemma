@@ -24,6 +24,16 @@ def test_two_different_verdicts_unparseable():
     assert parse_verdict("**VERDICT: APPROVE**\nWait:\n**VERDICT: CHANGES**\n") is None
 
 
+def test_earlier_conflicting_verdict_in_formatted_line():
+    for line in ("- VERDICT: CHANGES", "VERDICT: CHANGES ✅", "VERDICT:  CHANGES",
+                 "## Verdict: changes!", "«VERDICT: CHANGES»", "verdict: approve; verdict: changes"):
+        assert parse_verdict(line + "\nVERDICT: APPROVE") is None, line
+
+
+def test_earlier_matching_verdict_in_list():
+    assert parse_verdict("- verdict: approve\nVERDICT: APPROVE") == "APPROVE"
+
+
 def test_lowercase_or_inline_mentions_are_ignored():
     assert parse_verdict("say VERDICT: APPROVE if ok") is None
     assert parse_verdict("verdict: approve") is None

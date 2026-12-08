@@ -206,8 +206,18 @@ def test_final_gate_rejects_bad_diff_before_checks(status, expected, make_manife
 
 def test_final_gate_normalizes_test_paths():
     from lemma.scheduler import _test_path
-    assert _test_path("./Tests/fixtures/data.bin")
-    assert _test_path("src/Example.SPEC.ts")
+    assert _test_path("./tests/fixtures/data.bin")
+    assert _test_path("tests/./a.py")
+    assert _test_path("test")
+    assert _test_path("src/app.spec.ts")
+    assert _test_path("pkg/test_x.py")
+    assert not _test_path("Tests/app.py")
+    assert not _test_path("TEST/helper.py")
+    assert not _test_path("teſts/app.py")
+    assert not _test_path("src/FOO_TEST.py")
+    assert not _test_path("src/app.SPEC.ts")
+    assert not _test_path("foo/../tests/x.py")
+    assert not _test_path("/tests/x.py")
     assert not _test_path("/Tests/file.spec.ts")
     assert not _test_path("../tests/file.spec.ts")
 

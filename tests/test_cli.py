@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from lemma import cli, gitops
 from lemma.manifest import manifest_hash
 from lemma.state import StateStore
@@ -133,6 +135,29 @@ def test_run_refuses_unapproved_or_changed_manifest(make_manifest, repo, tmp_pat
     assert not check_ran.exists()
     assert not fake_log.exists()
     assert not (rd / "state.json").exists()
+
+
+@pytest.mark.parametrize("command", ["run", "resume"])
+def test_cli_refuses_approved_manifest_at_wrong_path(command, make_manifest, repo, fake_path,
+                                                     monkeypatch, capsys):
+    env = _env_for(fake_path, [], monkeypatch)
+    m = manifest(make_manifest, repo)
+    rd = run_dir(repo, m)
+    if command == "run":
+        mp = approve(repo, m, name="draft.json")
+        args = ["run", "--manifest", str(mp)]
+    else:
+        mp = approve(repo, m)
+        StateStore(rd).init(m, manifest_hash(mp))
+        moved = rd.rename(rd.with_name("other-run"))
+        args = ["resume", "--run-dir", str(moved)]
+
+    assert cli.main(args) == 2
+    assert "approved manifest must be %s" % (rd / "run.json") in capsys.readouterr().err
+    assert not (rd / "lock").exists()
+    if command == "resume":
+        assert not (moved / "lock").exists()
+    assert not Path(env["LEMMA_FAKE_LOG"]).exists()
 
 
 def test_resume_refuses_changed_manifest(make_manifest, repo, tmp_path, fake_path,

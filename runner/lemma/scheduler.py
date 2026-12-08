@@ -19,10 +19,10 @@ _OBJECT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", re.I)
 
 
 def _test_path(path: str) -> bool:
-    rel = PurePosixPath(path.casefold())
-    if rel.is_absolute() or ".." in rel.parts:
+    rel = PurePosixPath(path)
+    if not rel.parts or rel.is_absolute() or ".." in rel.parts:
         return False
-    return (len(rel.parts) > 1 and rel.parts[0] in ("test", "tests")) or any(
+    return rel.parts[0] in ("test", "tests") or any(
         fnmatchcase(rel.name, pat) for pat in ("test_*.py", "*_test.*", "*.test.*", "*.spec.*"))
 
 
