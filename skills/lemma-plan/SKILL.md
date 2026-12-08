@@ -57,6 +57,7 @@ Write `$RUN/plan.md` section by section. Show each section and get the user's OK
    ```
    Add `ponytail`, `merge` or `limits` only when the user overrides them; otherwise the user/repo config fills them.
 5. `"$LEMMA" lineup --draft "$RUN/draft.json" --out "$RUN/run.json" --discovered "$RUN/discovered.json"`
+   - Lineup checks each available CLI's quota and reports the readings in its notes. The Claude check makes one small Haiku call. Use `--quota FILE` for saved readings or `--no-quota` to skip the probes.
    - Exit 0: stdout has `degraded`, `notes` and `scores`. Read `$RUN/run.json` for `lineup`, the panels, `ponytail`, `merge`, `limits`.
    - Exit 1: stdout `{"error": ...}`: no lineup is possible (e.g. no usable model). Tell the user what is missing.
    - Exit 2: stderr lists what is wrong with the draft. Fix the draft and run again.

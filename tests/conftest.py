@@ -1,4 +1,7 @@
 import copy
+import json
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -59,10 +62,8 @@ def make_manifest():
 
 @pytest.fixture
 def fake_path(tmp_path):
-    import json
     import os
     import stat
-    from pathlib import Path
 
     fake = Path(__file__).parent / "fakes" / "fakecli.py"
 
@@ -84,6 +85,66 @@ def fake_path(tmp_path):
         return {"PATH": "%s:%s" % (bindir, os.environ["PATH"]),
                 "LEMMA_FAKE_SCENARIO": str(scen), "LEMMA_FAKE_LOG": str(log)}
     return factory
+
+
+@pytest.fixture
+def fake_quota_clis(tmp_path, monkeypatch):
+    from lemma import NAME, VERSION
+
+    bindir = tmp_path / "quota-bin"
+    bindir.mkdir()
+    calls = tmp_path / "quota-calls"
+    monkeypatch.setenv("PATH", str(bindir), prepend=":")
+    monkeypatch.setenv("LEMMA_QUOTA_PRIVATE", "must not reach probes")
+    usage = (Path(__file__).parent / "fixtures" / "quota" / "agy_usage.txt").read_text()
+
+    def install(cli, args, code):
+        executable = bindir / cli
+        argv_slice = "1:2" if cli == "codex" else "1:"
+        log_entry = cli + "\n"
+        executable.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, signal, sys\n"
+            "assert 'LEMMA_QUOTA_PRIVATE' not in os.environ\n"
+            f"assert sys.argv[{argv_slice}] == {args!r}\n"
+            f"with open({str(calls)!r}, 'a') as log:\n"
+            f"    log.write({log_entry!r})\n"
+            + code
+        )
+        executable.chmod(0o755)
+
+    def configure(*, agy_stdout=json.dumps({"result": {"response": usage}}),
+                  claude_stdout='{"type":"result","result":"ok"}\n', claude_exit=0,
+                  claude_stderr="", codex_weekly_used=63):
+        install("agy", ["usage", "--json"], f"print({agy_stdout!r})\n")
+        claude_args = ["-p", "reply ok", "--model", "haiku", "--output-format", "stream-json",
+                       "--verbose", "--setting-sources", "", "--strict-mcp-config", "--tools", ""]
+        install("claude", claude_args,
+                f"sys.stdout.write({claude_stdout!r})\nsys.stderr.write({claude_stderr!r})\n"
+                f"sys.exit({claude_exit})\n")
+        rate_limits = {
+            "primary": {"usedPercent": 26, "windowDurationMins": 300, "resetsAt": 1796685600},
+            "secondary": {"usedPercent": codex_weekly_used, "windowDurationMins": 10080,
+                          "resetsAt": 1797069600},
+        }
+        install("codex", ["app-server"], f"""
+def reply(method, result):
+    request = json.loads(sys.stdin.readline())
+    assert request["method"] == method, request
+    print(json.dumps({{"jsonrpc": "2.0", "id": request["id"], "result": result}}), flush=True)
+    return request
+
+request = reply("initialize", {{"userAgent": "fake codex"}})
+assert request["params"]["clientInfo"] == {{"name": {NAME!r}, "version": {VERSION!r}}}
+notification = json.loads(sys.stdin.readline())
+assert notification["method"] == "initialized" and "id" not in notification
+reply("account/rateLimits/read", {{"rateLimits": {rate_limits!r}}})
+signal.pause()
+""")
+        return calls
+
+    configure()
+    return configure
 
 
 # --- git repo fixture (Task 7) ---

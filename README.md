@@ -31,7 +31,7 @@ Picking order:
 1. A family different from the author of the work. Test writers differ from builders. Reviewers differ from builders and fixers.
 2. An eligible pin takes precedence. For an unpinned reviewer slot, a family unused by earlier reviewers in the panel is preferred over a higher score.
 3. The model with the top score for the role (LiveBench, or its name-pattern tier when unscored). Effort scales with the task's risk: trivial low, routine medium, high high (config can change these). Reviewers run one effort step above the builder where the model offers it.
-4. Among equals, the CLI with the least work so far, to spread usage across subscriptions.
+4. Among equal scores, the CLI with the most quota left for that model. Unknown quota counts as 50% left. If quota is also tied, prefer the CLI with the fewest slots assigned so far, then sort by CLI name and model ID.
 
 Review panels follow risk: trivial gets 1 reviewer (requirements & logic), routine 2 (requirements & logic, tests & CI), high 5 (requirements & logic, regression, robustness (blind), security, tests & CI). A task marked performance-sensitive also gets a performance reviewer.
 
@@ -49,7 +49,7 @@ What Lemma enforces, and what it does not:
 - Checks run generated code as you. The checks you approve run in the task worktree, on code a goldfish wrote, with your user's file access and network. Lemma does not sandbox them. Review the plan's checks and only run Lemma on repos and tasks you would run that code for.
 - No orphans. If the parent session ends, every goldfish is killed.
 - Lemma never touches your working tree. Work happens in separate worktrees.
-- The runner never uses the network. Only the score refresh does, only at planning time.
+- At planning time, LiveBench score refreshes use the network. By default, `lemma lineup` probes quota once per available CLI using `codex app-server`, `agy usage --json`, and one small Claude Code Haiku call that uses quota. Use `lemma quota` to run the probes directly. Pass `--no-quota` to lineup to skip the probes or `--quota FILE` to use saved readings.
 
 ## Contributing
 

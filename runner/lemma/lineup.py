@@ -1,8 +1,8 @@
 """Lineup proposer: which CLI + model + effort fills every slot, with ordered fallbacks.
 
 Picking order (spec section 9): family independence first, then score (LiveBench role score,
-or the name-pattern tier when unscored) with effort sized to the task's risk, then the CLI
-with the fewest slots so far, then the CLI name and model id (deterministic).
+or the name-pattern tier when unscored) with effort sized to the task's risk, then quota left,
+the CLI with the fewest slots so far, and the CLI name and model id (deterministic).
 """
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ from typing import Callable, Dict, List, Optional
 
 from lemma.adapters.base import ModelInfo
 from lemma.config import EFFORTS, RISKS
-from lemma.scores import load_weights, resolve, role_score
+from lemma.quota import CREDIT_DENIAL, group_for
+from lemma.scores import load_weights, normalize, resolve, role_score
 
 PANELS = {"trivial": ["requirements_logic"],
           "routine": ["requirements_logic", "tests_ci"],
@@ -21,7 +22,9 @@ SINGLE_FAMILY_NOTE = "one family does all writing (tests and code)"
 
 
 class LineupError(Exception):
-    pass
+    def __init__(self, message, notes=()):
+        super().__init__(message)
+        self.notes = list(notes)
 
 
 def panel_for(task: dict) -> List[str]:
@@ -57,20 +60,36 @@ def step_up_effort(builder_effort: str, target: str, efforts: List[str]) -> str:
 
 
 class _Proposer:
-    def __init__(self, available, scores, config, can_enforce):
+    def __init__(self, available, scores, config, can_enforce, quota):
         self.scores = scores
         self.config = config
         self.can_enforce = can_enforce
         self.notes: List[str] = []
         self.load: Dict[str, int] = {}
         self._score_cache: Dict[tuple, float] = {}
+        self.quota = quota or {}
+        for cli, readings in sorted(self.quota.items()):
+            if "error" in readings:
+                self.note("quota %s: %s" % (cli, readings["error"]))
+            elif not readings:
+                self.note("quota %s: unknown" % cli)
+            else:
+                for group, reading in sorted(readings.items()):
+                    reset = reading.get("resets_at")
+                    reset_note = "" if reset is None else ", resets at %s" % reset
+                    self.note("quota %s / %s: %g%% left (%s%s)"
+                              % (cli, group, reading["left"], reading.get("window", "?"),
+                                 reset_note))
         weights = load_weights()
         self.tier_scores = weights["_tier_scores"]
         banned_models = set(config.get("ban_models") or [])
         banned_fams = set(config.get("ban_families") or [])
+        claude_error = self.quota.get("claude", {}).get("error", "")
         usable = []
         for m in sorted(available, key=lambda m: (m.cli, m.id)):
-            if not m.family:
+            if m.cli == "claude" and CREDIT_DENIAL in claude_error.lower():
+                self.note("%s (%s): unusable, %s" % (m.id, m.cli, CREDIT_DENIAL))
+            elif not m.family:
                 self.note("%s (%s): unknown family, not used" % (m.id, m.cli))
             elif m.id in banned_models or m.base in banned_models:
                 self.note("%s (%s): banned model, not used" % (m.id, m.cli))
@@ -79,6 +98,13 @@ class _Proposer:
             else:
                 usable.append(m)
         self.models = usable
+        self._rows = {(m.cli, m.id): resolve(scores, m) for m in usable}
+        self._shared_tiers = {}
+        for m in usable:
+            identity = self.identity(m)
+            previous = self._shared_tiers.get(identity)
+            self._shared_tiers[identity] = max(
+                (previous, m.tier), key=lambda tier: (self.tier_score(tier), tier is not None))
         # degraded when at most one family can fill the edit roles (builder, test writer):
         # then the test writer cannot be independent of the builder. Reviewers still prefer
         # another family when one is available (pick's avoid).
@@ -92,15 +118,26 @@ class _Proposer:
         if text not in self.notes:
             self.notes.append(text)
 
+    def identity(self, m: ModelInfo) -> str:
+        return self._rows[m.cli, m.id] or normalize(m.base or m.id)
+
+    def tier_score(self, tier: Optional[str]) -> float:
+        return float(self.tier_scores.get(tier or "", min(self.tier_scores.values())))
+
+    def left(self, m: ModelInfo) -> float:
+        group = group_for(m.cli, m.id)
+        return self.quota.get(m.cli, {}).get(group, {}).get("left", 50)
+
     def score(self, m: ModelInfo, role: str) -> float:
         key = (m.cli, m.id, role)
         if key not in self._score_cache:
-            name = resolve(self.scores, m)
+            name = self._rows[m.cli, m.id]
             s = role_score(self.scores, name, role) if name else None
             if s is None:
-                s = float(self.tier_scores.get(m.tier or "", min(self.tier_scores.values())))
+                tier = self._shared_tiers.get(self.identity(m), m.tier)
+                s = self.tier_score(tier)
                 self.note("%s (%s): unscored, using tier %s (%g)"
-                          % (m.id, m.cli, m.tier or "unknown", s))
+                          % (m.id, m.cli, tier or "unknown", s))
             self._score_cache[key] = s
         return self._score_cache[key]
 
@@ -115,8 +152,9 @@ class _Proposer:
         cands = [m for m in self.models if self.can_enforce(m.cli, role)]
         if not cands:
             raise LineupError("%s: no available model's CLI can enforce the %s role"
-                              % (label, role))
-        cands.sort(key=lambda m: (-self.score(m, role), self.load.get(m.cli, 0), m.cli, m.id))
+                              % (label, role), self.notes)
+        cands.sort(key=lambda m: (-self.score(m, role), -self.left(m), self.load.get(m.cli, 0),
+                                  m.cli, m.id))
         pinned = []
         for pid in (self.config.get("pin") or {}).get(role, []):
             hits = [m for m in cands if pid in (m.id, m.base)]
@@ -132,7 +170,7 @@ class _Proposer:
         chosen = pinned + [m for m in cands if m not in pinned and ok(m)]
         if not chosen:
             raise LineupError("%s: no model keeps family independence for the %s role"
-                              % (label, role))
+                              % (label, role), self.notes)
         if spread and not pinned:
             fresh = [m for m in chosen if m.family not in spread]
             if fresh:
@@ -161,10 +199,11 @@ class _Proposer:
 
 
 def propose(tasks: List[dict], lead: dict, available: List[ModelInfo], scores: dict,
-            config: dict, can_enforce: Callable[[str, str], bool]) -> dict:
-    p = _Proposer(available, scores, config, can_enforce)
+            config: dict, can_enforce: Callable[[str, str], bool],
+            quota: Optional[dict] = None) -> dict:
+    p = _Proposer(available, scores, config, can_enforce, quota)
     if not p.models:
-        raise LineupError("no usable model available")
+        raise LineupError("no usable model available", p.notes)
     efforts = config["efforts"]
     lineup: dict = {}
     panels: Dict[str, List[str]] = {}

@@ -1,5 +1,5 @@
 """Command line: python -m lemma run|resume|clean|status and the planning subcommands
-(discover, scores, lineup, preflight, review-plan, review) used by the skills.
+(discover, scores, quota, lineup, preflight, review-plan, review) used by the skills.
 
 Planning subcommands print JSON to stdout only; human messages go to stderr."""
 from __future__ import annotations
@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -117,10 +118,14 @@ def _parser() -> argparse.ArgumentParser:
     sc = sub.add_parser("scores", help="JSON: LiveBench snapshot in use (refreshes if stale)")
     sc.add_argument("--need", nargs="+", action="extend", default=[], metavar="NAME",
                     help="model names that should be scored (missing ones trigger a refresh)")
+    parent(sub.add_parser("quota", help="JSON: remaining quota by CLI and model group"))
     ln = sub.add_parser("lineup", help="fill a draft run.json's lineup, panels and degraded")
     ln.add_argument("--draft", required=True, type=Path)
     ln.add_argument("--out", required=True, type=Path)
     ln.add_argument("--discovered", type=Path, help="discover output to use instead of probing")
+    quota = ln.add_mutually_exclusive_group()
+    quota.add_argument("--quota", type=Path, metavar="FILE", help="use saved quota readings")
+    quota.add_argument("--no-quota", action="store_true", help="skip quota probes")
     parent(ln)
     pf = sub.add_parser("preflight", help="JSON: problems that block a run (empty = ready)")
     pf.add_argument("--manifest", required=True, type=Path)
@@ -146,11 +151,10 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _execute(m: dict, store: StateStore, run_dir: Path, parent_pid: int) -> int:
-    sup = Supervisor(parent_pid=parent_pid)
-    sup.install()
-    backoff = float(os.environ.get("LEMMA_BACKOFF_S", "30"))
-    result = Scheduler(m, store, sup, run_dir, backoff_s=backoff).run()
-    print(write_report(m, store.load(), run_dir))
+    with _supervisor(parent_pid) as sup:
+        backoff = float(os.environ.get("LEMMA_BACKOFF_S", "30"))
+        result = Scheduler(m, store, sup, run_dir, backoff_s=backoff).run()
+        print(write_report(m, store.load(), run_dir))
     return EXIT_OK if result == "complete" else EXIT_PARTIAL
 
 
@@ -278,7 +282,8 @@ def _discovered_from(path: Optional[Path], parent_pid: int
     """Signed-in CLIs, probed (under a supervisor tied to the session) or from a file."""
     from . import discovery
     if path is None:
-        return discovery.discover(_supervisor(parent_pid))
+        with _supervisor(parent_pid) as sup:
+            return discovery.discover(sup)
     data = _read_json(path, "discovered")
     try:
         return {c: (DetectInfo(bool(d["installed"]), str(d["version"]), bool(d["signed_in"])),
@@ -290,7 +295,8 @@ def _discovered_from(path: Optional[Path], parent_pid: int
 
 def _discover(args, parent_pid: int) -> int:
     from . import discovery
-    _out(_discovered_json(discovery.discover(_supervisor(parent_pid), include_signed_out=True)))
+    with _supervisor(parent_pid) as sup:
+        _out(_discovered_json(discovery.discover(sup, include_signed_out=True)))
     return EXIT_OK
 
 
@@ -302,9 +308,34 @@ def _scores(args, parent_pid=None) -> int:
     return EXIT_OK
 
 
+def _quota(args, parent_pid: int) -> int:
+    from .quota import read_quota
+    with _supervisor(parent_pid) as sup:
+        _out(read_quota(sup, SESSION_CLIS))
+    return EXIT_OK
+
+
+def _quota_file(path: Path) -> dict:
+    data = _read_json(path, "quota")
+    try:
+        for readings in data.values():
+            if "error" in readings:
+                if len(readings) != 1 or not isinstance(readings["error"], str):
+                    raise ValueError
+                continue
+            for reading in readings.values():
+                left = reading["left"]
+                if type(left) not in (int, float) or not 0 <= left <= 100:
+                    raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise _BadInput("quota %s: expected quota readings by CLI and group" % path)
+    return data
+
+
 def _lineup(args, parent_pid: int) -> int:
     from .config import load_config
     from .lineup import LineupError, propose
+    from .quota import read_quota
     from .scores import load_scores
     draft = _read_json(args.draft, "draft")
     if not isinstance(draft, dict) or not isinstance(draft.get("tasks"), list) \
@@ -313,16 +344,23 @@ def _lineup(args, parent_pid: int) -> int:
     config, problems = load_config(Path(draft["repo"]))
     if problems:
         raise _BadInput("config: " + "; ".join(problems))
+    quota = _quota_file(args.quota) if args.quota else None
     found = _discovered_from(args.discovered, parent_pid)
+    if found and not (args.quota or args.no_quota):
+        with _supervisor(parent_pid) as sup:
+            quota = read_quota(sup, found)
     available = [m for _, models in found.values() for m in models]
     scores = load_scores(need=frozenset(m.base for m in available),
                          max_age_days=config["score_max_age_days"])
     try:
         res = propose(draft["tasks"], draft["lead"], available, scores, config,
-                      lambda c, role: get_adapter(c).can_enforce(role))
+                      lambda c, role: get_adapter(c).can_enforce(role), quota=quota)
     except LineupError as e:
         _err(str(e))
-        _out({"error": str(e)})
+        result = {"error": str(e)}
+        if e.notes:
+            result["notes"] = e.notes
+        _out(result)
         return EXIT_PARTIAL
     run = dict(draft, lineup=res["lineup"], degraded=res["degraded"])
     # run settings the draft (the run approval) leaves out come from the config
@@ -349,7 +387,8 @@ def _preflight(args, parent_pid: int) -> int:
     if args.discovered:  # nothing to probe
         problems = preflight(m, None, _discovered_from(args.discovered, parent_pid))
     else:
-        problems = preflight(m, _supervisor(parent_pid))
+        with _supervisor(parent_pid) as sup:
+            problems = preflight(m, sup)
     _out(problems)
     return EXIT_PARTIAL if any(not p.startswith("warning:") for p in problems) else EXIT_OK
 
@@ -368,10 +407,14 @@ def _slots_file(path: Path) -> Dict[str, List[dict]]:
     return slots
 
 
-def _supervisor(parent_pid: int) -> Supervisor:
+@contextmanager
+def _supervisor(parent_pid: int):
     sup = Supervisor(parent_pid=parent_pid)
     sup.install()
-    return sup
+    try:
+        yield sup
+    finally:
+        sup.close()
 
 
 def _backoff() -> float:
@@ -386,8 +429,9 @@ def _review_plan(args, parent_pid: int) -> int:
     if not args.repo.is_dir():
         raise _BadInput("repo %s not found" % args.repo)
     try:
-        res = review_plan(args.plan, args.repo, args.lead_family, slots,
-                          _supervisor(parent_pid), args.out, backoff_s=_backoff())
+        with _supervisor(parent_pid) as sup:
+            res = review_plan(args.plan, args.repo, args.lead_family, slots,
+                              sup, args.out, backoff_s=_backoff())
     except gitops.GitError as e:
         raise _BadInput("repo %s: %s" % (args.repo, e))
     return _review_out(res, args.out)
@@ -403,15 +447,16 @@ def _review(args, parent_pid: int) -> int:
                           check=False):
             raise _BadInput("repo %s: unknown ref %s" % (args.repo, ref))
     try:
-        res = review_branch(args.repo, args.base, args.head, args.panel, args.author_family,
-                            slots, _supervisor(parent_pid), args.out, backoff_s=_backoff())
+        with _supervisor(parent_pid) as sup:
+            res = review_branch(args.repo, args.base, args.head, args.panel, args.author_family,
+                                slots, sup, args.out, backoff_s=_backoff())
     except gitops.GitError as e:
         raise _BadInput("repo %s: %s" % (args.repo, e))
     return _review_out(res, args.out)
 
 
 COMMANDS = {"run": _run, "resume": _resume, "review-plan": _review_plan, "review": _review,
-            "discover": _discover, "scores": _scores, "lineup": _lineup,
+            "discover": _discover, "scores": _scores, "quota": _quota, "lineup": _lineup,
             "preflight": _preflight}
 
 
