@@ -55,17 +55,20 @@ def test_r3_r4_discovered_grok_is_a_read_only_last_resort(cursor_plan, pinned):
     assert grok["family"] == "grok"
     assert set(grok["efforts"]) == {"low", "medium", "high", "xhigh"}
 
-    user = {"pin": {role: ["grok-4.7"] for role in ("reviewer", "blind_reviewer")}} if pinned else {}
+    # Composer is mid-tier while Grok is strong, so this pin must override score order.
+    pinned_model = "composer-2.5"
+    user = {"pin": {role: [pinned_model] for role in
+                    ("reviewer", "blind_reviewer")}} if pinned else {}
     default, _ = propose(user, {})
-    assert default["T1"]["reviewers"]["requirements_logic"][0]["model"] == "grok-4.7"
+    assert default["T1"]["reviewers"]["requirements_logic"][0]["model"] == (
+        pinned_model if pinned else "grok-4.7")
 
     lineup, _ = propose(user, {"last_resort_clis": ["cursor"]})
     task = lineup["T1"]
     for slots in task["reviewers"].values():
         assert {slot["cli"] for slot in slots} == {"codex", "agy", "cursor"}
         assert slots[-1]["cli"] == "cursor"
-        if pinned:
-            assert slots[-1]["model"] == "grok-4.7"
+        assert slots[-1]["model"] == (pinned_model if pinned else "grok-4.7")
     for slots in (task["builder"], task["test_writer"], lineup["_final"]["test_writer"]):
         assert {slot["cli"] for slot in slots} == {"codex"}
 

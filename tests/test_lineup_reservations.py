@@ -29,6 +29,13 @@ def test_reserved_cli_error_names_persona_and_cli(role):
         p.pick(role, lambda m: True, lambda m: "high", "zoom_out")
 
 
+def test_family_error_when_no_lead_cli_model_is_independent():
+    p = proposer([model("lead", "claude", "gpt"), model("same-family", "agy", "gpt")])
+    with pytest.raises(LineupError, match="family independence") as error:
+        p.pick("reviewer", lambda m: m.family != "gpt", lambda m: "high", "persona")
+    assert "reserved for the orchestrator" not in str(error.value)
+
+
 def test_plan_reviewer_opt_in_and_lead_goldfish():
     models = [model("lead", "claude")]
     for role, config in [("plan_reviewer", {"lead_reviews": True}), ("lead", {})]:
@@ -49,3 +56,19 @@ def test_last_resort_outside_builder_family_is_not_appended():
                  last_resort_clis=["cursor"])
     slots = p.pick("builder", lambda m: True, lambda m: "high", "builder", same_family=True)
     assert [s["model"] for s in slots] == ["primary"]
+
+
+def test_degraded_last_resort_tail_keeps_family_preference():
+    models = [model("lead", "claude", "gpt"),
+              model("regular-author", "agy", "gpt"),
+              model("last-resort-author", "cursor", "gpt"),
+              model("last-resort-independent", "cursor", "gemini", tier="mid")]
+
+    def can_enforce(cli, role):
+        return role not in ("builder", "test_writer") or cli == "claude"
+
+    p = _Proposer(models, {"models": {}}, {"last_resort_clis": ["cursor"]},
+                  can_enforce, None, "claude")
+    assert p.degraded is True
+    slots = p.pick("reviewer", lambda m: True, lambda m: "high", "persona", avoid="gpt")
+    assert [s["model"] for s in slots] == ["regular-author", "last-resort-independent"]

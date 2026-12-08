@@ -156,8 +156,9 @@ class _Proposer:
         cands = [m for m in self.models if self.can_enforce(m.cli, role)]
         if (self.lead_cli and role in ("reviewer", "blind_reviewer", "plan_reviewer")
                 and not self.config.get("lead_reviews", False)):
+            lead_cands = [m for m in cands if m.cli == self.lead_cli]
             cands = [m for m in cands if m.cli != self.lead_cli]
-            if not any(ok(m) for m in cands):
+            if any(ok(m) for m in lead_cands) and not any(ok(m) for m in cands):
                 raise LineupError("%s: no eligible model for the %s role; the lead's CLI (%s) "
                                   "is reserved for the orchestrator"
                                   % (label, role, self.lead_cli), self.notes)
@@ -189,7 +190,8 @@ class _Proposer:
             fresh = [m for m in chosen if m.family not in spread]
             if fresh:
                 preferred = min(fresh, key=lambda m: m.cli in self.last_resort_clis)
-                if preferred.cli not in self.last_resort_clis:
+                if (preferred.cli not in self.last_resort_clis
+                        or all(m.cli in self.last_resort_clis for m in chosen)):
                     chosen.remove(preferred)
                     chosen.insert(0, preferred)
         if self.degraded and avoid is not None:
@@ -198,7 +200,7 @@ class _Proposer:
         if same_family and not self.degraded:
             chosen = [m for m in chosen if m.family == chosen[0].family]
         regular = [m for m in chosen if m.cli not in self.last_resort_clis]
-        last_resort = sorted((m for m in chosen if m.cli in self.last_resort_clis), key=rank)
+        last_resort = [m for m in chosen if m.cli in self.last_resort_clis]
         chosen = (regular[:1 + FALLBACKS] + last_resort[:1] if regular
                   else chosen[:1 + FALLBACKS])
         if chosen[0].cli in self.last_resort_clis:

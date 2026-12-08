@@ -340,6 +340,21 @@ def test_only_last_resort_unchanged():
     assert "cursor used as last resort for reviewer" in result["notes"]
 
 
+def test_only_last_resort_still_spreads_reviewer_primaries():
+    cursor_gemini = model("cursor-gemini", "cursor", "gemini")
+    cursor_claude = model("cursor-claude", "cursor", "claude")
+    scores = {"models": {**SCORES["models"],
+                         cursor_gemini.id: row(90), cursor_claude.id: row(40)}}
+    result = lineup.propose(
+        [task()], LEAD, [AVAIL[0], cursor_gemini, cursor_claude], scores,
+        cfg(last_resort_clis=["cursor"]), yes)
+
+    reviewers = result["lineup"]["T1"]["reviewers"]
+    assert [reviewers[persona][0]["model"]
+            for persona in ("requirements_logic", "tests_ci")] == [
+                cursor_gemini.id, cursor_claude.id]
+
+
 def test_reviewers_never_on_lead_cli():
     # R2: these regular and blind reviewer lists also supply the ranked plan review candidates.
     # A Claude-family model hosted by agy remains eligible.
@@ -408,13 +423,14 @@ def test_last_resort_slots_follow_all_others_in_every_role(pin):
 
 
 def test_last_resort_not_first_when_alternative_is_builder_family():
-    # R2: the builder-family alternative is on the lead's CLI, so Cursor must review.
-    r = lineup.propose([task()], LEAD, [AVAIL[2], GROK], GROK_SCORES,
+    # R3: a regular builder-family reviewer still precedes a higher-scored last resort.
+    agy_author = model("claude-opus-5-5", "agy", "claude")
+    r = lineup.propose([task()], LEAD, [AVAIL[2], agy_author, GROK], GROK_SCORES,
                        cfg(last_resort_clis=["cursor"]), _real_can_enforce)
     assert r["degraded"] is True
     for slots in r["lineup"]["T1"]["reviewers"].values():
-        assert _ids(slots) == [("cursor", "grok-5")]
-    assert "cursor used as last resort for reviewer" in r["notes"]
+        assert _ids(slots) == [("agy", "claude-opus-5-5"), ("cursor", "grok-5")]
+    assert "cursor used as last resort for reviewer" not in r["notes"]
 
 
 def test_last_resort_used_with_note_when_only_option():
