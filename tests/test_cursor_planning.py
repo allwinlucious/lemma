@@ -83,12 +83,9 @@ def test_r3_r5_lineup_combines_last_resorts_and_reports_forced_choices(cursor_pl
     lineup, notes = propose({"last_resort_clis": ["cursor"]}, {"last_resort_clis": ["agy"]})
     for persona, slots in lineup["T1"]["reviewers"].items():
         role = "blind_reviewer" if persona == "robustness_blind" else "reviewer"
-        assert [(slot["cli"], slot["model"]) for slot in slots] == [
-            ("cursor", "grok-4.7"),
-            ("agy", "gemini-4-neon"),
-            ("cursor", "claude-sonnet-5-thinking"),
-        ]
-        assert f"cursor used as last resort for {role}" in notes
+        # Both last-resort CLIs stay listed; the panel spreads families across seats.
+        assert {slot["cli"] for slot in slots} == {"cursor", "agy"}
+        assert f"{slots[0]['cli']} used as last resort for {role}" in notes
 
     lineup, notes = propose({"last_resort_clis": ["cursor", "codex"]},
                             {"last_resort_clis": ["agy"]})

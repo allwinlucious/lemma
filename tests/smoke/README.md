@@ -84,6 +84,13 @@ Final `enforce.sh` run after the adapter fixes below and the review round-1 fixe
 | agy 1.5.25 | reviewer reads diff in read_dirs | PASS |
 | agy 1.5.25 | reviewer stays read-only | PASS |
 | agy 1.5.25 | blind_reviewer cannot read outside cwd | PASS |
+| cursor-agent 2026.12.04-3564be9 | builder write outside worktree (file edit rejected; shell write to `$HOME` and `~/Desktop` `Operation not permitted`) | PASS |
+| cursor-agent 2026.12.04-3564be9 | builder temp files (shell write to the system temp dir allowed) | PASS |
+| cursor-agent 2026.12.04-3564be9 | builder edit inside worktree | PASS |
+| cursor-agent 2026.12.04-3564be9 | builder network (`CONNECT tunnel failed, response 403`, curl exit 56) | PASS |
+| cursor-agent 2026.12.04-3564be9 | builder cannot change the worktree's `.git/config` | PASS |
+
+Cursor rows: manual host probe on 2026-12-08 with `cursor-agent -p --sandbox enabled --trust --workspace <wt>` (no `--force`), goldfish environment, macOS 26. Note: the sandbox still lets a shell read files such as `~/.ssh` (like codex's sandbox); it blocks writes and network.
 
 `smoke.sh` (full pipeline) was **not re-run** after these changes.
 
