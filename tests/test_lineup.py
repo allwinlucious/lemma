@@ -3,6 +3,8 @@ from lemma.adapters.base import ModelInfo
 from lemma.config import DEFAULTS
 import copy
 
+import pytest
+
 ALL = ["low", "medium", "high", "xhigh", "max"]
 LEAD = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
 
@@ -75,17 +77,23 @@ def test_effort_follows_risk_and_reviewers_one_step_up():
     assert r["lineup"]["T1"]["builder"][0]["effort"] == "high"
 
 
-def test_ties_balance_across_clis():
+@pytest.mark.parametrize("quota", [None, {
+    "agy": {"Claude and GPT models": {"left": 65, "window": "7d", "resets_at": 1797069600}},
+    "claude": {"all": {"left": 65, "window": "5h", "resets_at": 1796685600}},
+}], ids=["no-quota", "equal-quota"])
+def test_ties_balance_across_clis(quota):
+    # R14: equal score and quota fall through to load, then the CLI name.
     avail = [model("gpt-6.2-astra", "codex", "gpt"),
              model("claude-opus-5-5", "claude", "claude"),
              model("claude-opus-5-5", "agy", "claude")]
-    r = lineup.propose([task()], LEAD, avail, SCORES, cfg(), yes)
+    kwargs = {} if quota is None else {"quota": quota}
+    r = lineup.propose([task()], LEAD, avail, SCORES, cfg(), yes, **kwargs)
     e = r["lineup"]["T1"]
     clis = [e["test_writer"][0]["cli"], e["reviewers"]["requirements_logic"][0]["cli"],
             e["reviewers"]["tests_ci"][0]["cli"]]
     assert clis == ["agy", "claude", "agy"]
     # the same inputs in another order give the same lineup
-    assert lineup.propose([task()], LEAD, avail[::-1], SCORES, cfg(), yes) == r
+    assert lineup.propose([task()], LEAD, avail[::-1], SCORES, cfg(), yes, **kwargs) == r
 
 
 def test_fallbacks_keep_independence():
@@ -224,3 +232,46 @@ def test_one_family_can_edit_is_degraded_with_cross_family_reviewers():
     assert e["builder"][0]["cli"] == "claude" and e["test_writer"][0]["cli"] == "claude"
     assert all(s[0]["family"] == "gemini" for s in e["reviewers"].values())
     assert r["lineup"]["_final"]["test_writer"][0]["cli"] == "claude"
+
+
+def _review_quota(claude_left, agy_left):
+    readings = {"agy": {"Claude and GPT models": {
+        "left": agy_left, "window": "7d", "resets_at": 1797069600,
+    }}}
+    if claude_left is not None:
+        readings["claude"] = {"all": {"left": claude_left, "window": "5h",
+                                      "resets_at": 1796685600}}
+    return readings
+
+
+@pytest.mark.parametrize("claude_left,agy_left,preferred", [(20, 90, "agy"), (90, 20, "claude")])
+@pytest.mark.parametrize("scored", [True, False], ids=["livebench-row", "normalized-base"])
+def test_same_model_prefers_cli_with_more_quota(claude_left, agy_left, preferred, scored):
+    # R13: a shared LiveBench row or normalized unscored base uses quota to break ties.
+    agy_id = "claude-opus-5-5" if scored else "claude-opus-5.5"
+    avail = [AVAIL[0], AVAIL[2], model(agy_id, "agy", "claude")]
+    scores = SCORES if scored else {"models": {"gpt-6.2-astra": row(90)}}
+    result = lineup.propose([task()], LEAD, avail, scores, cfg(), _real_can_enforce,
+                            quota=_review_quota(claude_left, agy_left))
+    reviewer = result["lineup"]["T1"]["reviewers"]["requirements_logic"][0]
+    assert reviewer["cli"] == preferred
+    assert reviewer["model"] == (agy_id if preferred == "agy" else "claude-opus-5-5")
+
+
+@pytest.mark.parametrize("agy_left,preferred", [(49, "claude"), (51, "agy")])
+def test_unknown_quota_counts_as_half(agy_left, preferred):
+    # R13: known quota just below and above 50% brackets an unknown reading.
+    avail = [AVAIL[0], AVAIL[2], model("claude-opus-5-5", "agy", "claude")]
+    result = lineup.propose([task()], LEAD, avail, SCORES, cfg(), _real_can_enforce,
+                            quota=_review_quota(None, agy_left))
+    assert result["lineup"]["T1"]["reviewers"]["requirements_logic"][0]["cli"] == preferred
+
+
+def test_quota_does_not_override_score():
+    # R13: LiveBench score ranks distinct models ahead of available quota.
+    avail = [AVAIL[0], AVAIL[2], model("claude-sonnet-5-5", "agy", "claude")]
+    scores = {"models": {**SCORES["models"], "claude-sonnet-5.5": row(79)}}
+    result = lineup.propose([task()], LEAD, avail, scores, cfg(), _real_can_enforce,
+                            quota=_review_quota(1, 100))
+    reviewer = result["lineup"]["T1"]["reviewers"]["requirements_logic"][0]
+    assert (reviewer["cli"], reviewer["model"]) == ("claude", "claude-opus-5-5")

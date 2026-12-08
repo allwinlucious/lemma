@@ -214,7 +214,8 @@ def test_cli_scores_uses_fresh_cache(tmp_path, monkeypatch, capsys):
     assert calls == []
 
 
-def test_cli_lineup_completes_draft(make_manifest, repo, tmp_path, monkeypatch, capsys):
+def test_cli_lineup_completes_draft(make_manifest, repo, tmp_path, monkeypatch, capsys,
+                                   fake_quota_clis):
     from lemma.manifest import validate
     calls = _fresh_cache(tmp_path, monkeypatch, {
         "claude-opus-5.5": {"coding": 80.0}, "gpt-6.2-astra": {"coding": 90.0},
@@ -241,7 +242,7 @@ def test_cli_lineup_completes_draft(make_manifest, repo, tmp_path, monkeypatch, 
 
 
 def test_cli_lineup_single_family_is_degraded(make_manifest, repo, tmp_path, monkeypatch,
-                                              capsys):
+                                              capsys, fake_quota_clis):
     _fresh_cache(tmp_path, monkeypatch, {"claude-opus-5.5": {"coding": 80.0}})
     draft = make_manifest(repo=str(repo))
     del draft["lineup"]
@@ -256,7 +257,7 @@ def test_cli_lineup_single_family_is_degraded(make_manifest, repo, tmp_path, mon
 
 
 def test_cli_lineup_fills_run_settings_from_config(make_manifest, repo, tmp_path,
-                                                   monkeypatch, capsys):
+                                                   monkeypatch, capsys, fake_quota_clis):
     _fresh_cache(tmp_path, monkeypatch, {"claude-opus-5.5": {"coding": 80.0}})
     cfg = tmp_path / "xdg-config" / "lemma" / "config.json"
     cfg.parent.mkdir(parents=True)
@@ -302,6 +303,84 @@ def test_cli_lineup_bad_draft_exits_2(tmp_path, capsys):
     assert cli.main(["lineup", "--draft", str(bad), "--out", str(tmp_path / "o.json")]) == 2
     assert capsys.readouterr().out == ""
     assert not (tmp_path / "o.json").exists()
+
+
+def test_cli_quota_subcommand_json(fake_quota_clis):
+    # R14 and R17: stdout contains the readings and reports a credit denial per CLI.
+    calls = fake_quota_clis(claude_stderr="Haiku requires usage credits.\n", claude_exit=1)
+    p = _sub(["quota"], {})
+    assert p.stdout, p.stderr
+    readings = json.loads(p.stdout)
+    assert readings["codex"]["all"] == {"left": 37, "window": "7d", "resets_at": 1797069600}
+    assert readings["agy"]["Gemini Models"]["left"] == 94
+    assert "requires usage credits" in readings["claude"]["error"]
+    assert sorted(calls.read_text().splitlines()) == ["agy", "claude", "codex"]
+
+
+def _quota_lineup_args(make_manifest, repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setattr("lemma.scores.load_scores", lambda **kwargs: {
+        "release": "20261206", "origin": "cache",
+        "models": {name: {"long_agentic": score, "coding": score, "reasoning": score}
+                   for name, score in (("gpt-6.2-astra", 90), ("claude-opus-5.5", 80))},
+    })
+    discovered = _discovered(tmp_path)
+    found = json.loads(discovered.read_text())
+    found["agy"]["models"] = [_model("claude-opus-5-5", "agy", "claude", efforts=())]
+    write(tmp_path, found, discovered.name)
+    draft = make_manifest(repo=str(repo))
+    del draft["lineup"]
+    out = tmp_path / "run.json"
+    return ["lineup", "--draft", str(write(tmp_path, draft, "draft.json")),
+            "--out", str(out), "--discovered", str(discovered)], out
+
+
+def _assert_quota_note(notes, cli_name, left):
+    assert any(cli_name in note.lower() and str(left) in note for note in notes), notes
+
+
+def test_cli_lineup_uses_quota_file_and_notes_it(make_manifest, repo, tmp_path, monkeypatch,
+                                               capsys, fake_quota_clis):
+    # R14: a saved reading drives the lineup and appears in notes without any probes.
+    args, out = _quota_lineup_args(make_manifest, repo, tmp_path, monkeypatch)
+    calls = fake_quota_clis()
+    quota_file = write(tmp_path, {
+        "agy": {"Claude and GPT models": {"left": 20, "window": "7d", "resets_at": 1797069600}},
+        "claude": {"all": {"left": 90, "window": "5h", "resets_at": 1796685600}},
+    }, "quota.json")
+    assert cli.main(args + ["--quota", str(quota_file)]) == 0, capsys.readouterr().err
+    notes = json.loads(capsys.readouterr().out)["notes"]
+    _assert_quota_note(notes, "agy", 20)
+    _assert_quota_note(notes, "claude", 90)
+    reviewer = json.loads(out.read_text())["lineup"]["T1"]["reviewers"]["requirements_logic"][0]
+    assert (reviewer["cli"], reviewer["model"]) == ("claude", "opus")
+    assert not calls.exists()
+
+
+def test_cli_lineup_probes_quota_once_per_cli_and_can_skip(
+    make_manifest, repo, tmp_path, monkeypatch, capsys, fake_quota_clis,
+):
+    # R14: planning probes each available CLI once by default, and --no-quota skips them.
+    args, out = _quota_lineup_args(make_manifest, repo, tmp_path, monkeypatch)
+    event = {"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
+        "five_hour": {"utilization": 0.05, "resetsAt": 1796685600},
+        "seven_day": {"utilization": 0.01, "resetsAt": 1797069600},
+    }}}
+    calls = fake_quota_clis(claude_stdout=json.dumps(event) + "\n")
+    assert cli.main(args) == 0, capsys.readouterr().err
+    assert sorted(calls.read_text().splitlines()) == ["agy", "claude", "codex"]
+    notes = json.loads(capsys.readouterr().out)["notes"]
+    _assert_quota_note(notes, "agy", 81)
+    _assert_quota_note(notes, "claude", 95)
+    _assert_quota_note(notes, "codex", 37)
+    entry = json.loads(out.read_text())["lineup"]["T1"]
+    assert entry["reviewers"]["requirements_logic"][0]["cli"] == "claude"
+    calls.unlink()
+
+    assert cli.main(args + ["--no-quota"]) == 0, capsys.readouterr().err
+    assert not calls.exists()
+    entry = json.loads(out.read_text())["lineup"]["T1"]
+    assert entry["reviewers"]["requirements_logic"][0]["cli"] == "agy"
 
 
 def _preflight_manifest(make_manifest, repo, tmp_path):
@@ -462,7 +541,7 @@ def test_bin_lemma_runs_from_any_cwd(tmp_path, make_manifest, repo):
 
 
 def test_cli_lineup_claude_plus_agy_is_degraded_and_valid(make_manifest, repo, tmp_path,
-                                                          monkeypatch, capsys):
+                                                          monkeypatch, capsys, fake_quota_clis):
     # agy cannot enforce edit roles: claude writes tests and code, agy reviews
     from lemma.manifest import validate
     _fresh_cache(tmp_path, monkeypatch, {"claude-opus-5.5": {"coding": 80.0},

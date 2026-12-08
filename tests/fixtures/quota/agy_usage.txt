@@ -1,0 +1,4 @@
+Gemini Models	5h	98%	2026-12-08T10:00:00Z
+Gemini Models	7d	94%	2026-12-12T20:00:00Z
+Claude and GPT models	5h	81%	2026-12-08T10:00:00Z
+Claude and GPT models	7d	0%	1970-01-01T00:00:00Z

@@ -58,8 +58,15 @@ def test_skills_cover_their_subcommands():
     assert {"discover", "lineup", "review"} <= set(CMD_RE.findall(_text("lemma-review")))
 
 
+def test_plan_skill_mentions_quota_in_lineup():
+    # R14: the planning workflow calls out quota during lineup.
+    lineup_section = _text("lemma-plan").split("## 3. Lineup", 1)[1].split("\n## ", 1)[0]
+    assert re.search(r"\bquota\b", lineup_section, re.I)
+
+
 @pytest.mark.parametrize("panel", ["trivial", "routine", "high"])
-def test_review_skill_draft_passes_lineup(panel, repo, tmp_path, monkeypatch, capsys):
+def test_review_skill_draft_passes_lineup(panel, repo, tmp_path, monkeypatch, capsys,
+                                         fake_quota_clis):
     from test_cli import _discovered, _fresh_cache
     _fresh_cache(tmp_path, monkeypatch, {})
     block = re.search(r"```json\n(.*?)```", _text("lemma-review"), re.S).group(1)
