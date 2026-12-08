@@ -10,9 +10,10 @@ $requirements
 $acceptance_files
 
 ## What to do
-1. Read the task, the requirements and the acceptance tests. Read the code you will touch and follow its existing patterns.
-2. Implement the task so that the acceptance tests and the project's checks pass. Add unit tests for the code you write.
-3. Run the project's check commands (lint, format, build, tests, coverage where the project has them) and fix what fails.
+1. Read the task, the requirements and the acceptance tests. Before changing anything, read the code you will touch and its callers; follow its existing patterns. Check version-sensitive assumptions against the project's dependencies and available official documentation; report anything you cannot verify.
+2. Work in small red/green steps against the acceptance tests: run one test, confirm the expected failure, make it pass with the smallest complete change, then run all acceptance tests. Repeat for the next requirement. Add unit tests for the code you write.
+3. Before claiming done, run every check the project defines (lint, format, build, tests, coverage where the project has them), including the full test suite. Read the complete results and fix what fails. Paste the real commands and output in the submission; never claim a pass without output from this run.
+4. Before writing the submission, self-review your diff for completeness against every requirement. Remove leftover debug code and unrelated changes, and rerun checks affected by corrections. List honest concerns, blocked work and unverified results under `## Not done`; do not present uncertainty as completion.
 
 ## Rules
 - Never weaken, skip, delete or edit the acceptance tests. If one looks wrong, leave it as it is and explain why under `## Not done`. Reviewers treat any change to them as a red flag.
