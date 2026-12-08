@@ -38,6 +38,8 @@ Picking order:
 
 Review panels follow risk: trivial gets 1 reviewer (requirements & logic), routine 2 (requirements & logic, tests & CI), high 5 (requirements & logic, regression, robustness (blind), security, tests & CI). A task marked performance-sensitive also gets a performance reviewer.
 
+Code, blind and plan reviewers (including fallbacks) exclude the lead's CLI, reserved for the orchestrator; set `"lead_reviews": true` in config to opt in (default false). Lead goldfish are unchanged.
+
 For each slot, `last_resort_clis` moves eligible models from the listed CLIs behind other eligible models, even if a listed model is pinned. To use Cursor as a last resort, put this in `.lemma/config.json`:
 
 ```json

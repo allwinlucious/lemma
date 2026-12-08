@@ -16,8 +16,8 @@ from __future__ import annotations
 # --setting-sources equivalent; --settings only adds per-session keys), so agy goldfish run with the
 # user's settings, MCP servers and plugins. README Safety says so.
 import json
-import os
 import re
+from pathlib import Path
 
 from lemma.adapters.base import ROLE_READ_ONLY, Adapter
 
@@ -43,7 +43,7 @@ class AgyAdapter(Adapter):
         # read-only: cwd plus a read_file(<dir>) grant per read_dirs entry (blind: cwd only)
         dirs = [] if role == "blind_reviewer" or not read_only else read_dirs
         # agy matches grants against the real path (macOS: /var is /private/var)
-        settings = {"permissions": {"allow": ["read_file(%s)" % os.path.realpath(str(d))
+        settings = {"permissions": {"allow": ["read_file(%s)" % Path(d).resolve()
                                               for d in dirs]}}
         if not read_only:
             settings["toolPermission"] = "proceed-in-sandbox"
