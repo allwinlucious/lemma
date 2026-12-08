@@ -154,8 +154,8 @@ class _Proposer:
         (unless pinned) prefers a family not in it. Fallbacks keep the score order.
         avoid: when degraded (ok accepts every family), slots of this family go last."""
         cands = [m for m in self.models if self.can_enforce(m.cli, role)]
-        if role in ("reviewer", "blind_reviewer", "plan_reviewer") and not self.config.get(
-                "lead_reviews", False):
+        if (self.lead_cli and role in ("reviewer", "blind_reviewer", "plan_reviewer")
+                and not self.config.get("lead_reviews", False)):
             cands = [m for m in cands if m.cli != self.lead_cli]
             if not any(ok(m) for m in cands):
                 raise LineupError("%s: no eligible model for the %s role; the lead's CLI (%s) "
@@ -221,7 +221,7 @@ class _Proposer:
 def propose(tasks: List[dict], lead: dict, available: List[ModelInfo], scores: dict,
             config: dict, can_enforce: Callable[[str, str], bool],
             quota: Optional[dict] = None) -> dict:
-    p = _Proposer(available, scores, config, can_enforce, quota, lead["cli"])
+    p = _Proposer(available, scores, config, can_enforce, quota, lead.get("cli"))
     if not p.models:
         raise LineupError("no usable model available", p.notes)
     efforts = config["efforts"]
