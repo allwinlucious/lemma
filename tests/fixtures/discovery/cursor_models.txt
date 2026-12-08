@@ -1,0 +1,15 @@
+Available models
+
+auto - Auto
+composer-2.5 - Composer 2.5
+composer-2.5-fast - Composer 2.5 Fast
+grok-4.7-low - Grok 4.7 Low
+grok-4.7-medium - Grok 4.7 Medium
+grok-4.7-high - Grok 4.7 High
+grok-4.7-high-fast - Grok 4.7 High Fast
+grok-4.7-xhigh - Grok 4.7 Extra High
+gpt-5.2 - GPT-5.2
+gpt-5.3-codex-high - GPT-5.3 Codex High
+gpt-5.3-codex-xhigh - GPT-5.3 Codex Extra High
+gpt-5.3-codex-xhigh-fast - GPT-5.3 Codex Extra High Fast
+claude-sonnet-5-thinking-high - Claude Sonnet 5 Thinking High

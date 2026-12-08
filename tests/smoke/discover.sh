@@ -17,11 +17,12 @@ import json, sys
 sys.path.insert(0, sys.argv[1])
 from lemma.adapters import get_adapter
 from lemma.adapters.base import ROLE_EDIT, ROLE_READ_ONLY
+from lemma.manifest import CLIS
 
 disc = json.load(open(sys.argv[2]))
 sc = json.load(open(sys.argv[3]))
 bad = []
-for cli in ("claude", "codex", "agy"):
+for cli in CLIS:
     d = disc.get(cli)
     if d is None or not d["installed"]:
         print("SKIP  %-6s not installed" % cli)

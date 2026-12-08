@@ -21,8 +21,9 @@ PYTHONPATH=runner sh tests/smoke/agy_readonly.sh
 `enforce.sh` and `discover.sh` find the runner themselves (`python3 -I`, `runner/` on
 `sys.path`). A CLI that is not installed or not signed in prints SKIP for its checks.
 Every goldfish call has a 180 s timeout and uses the cheapest model at effort `low`:
-`haiku` (claude), `gpt-6-luna` (codex), `gemini-4-hydrogen-low` (agy); override with
-`ENFORCE_CLAUDE_MODEL`, `ENFORCE_CODEX_MODEL`, `ENFORCE_AGY_MODEL`.
+`haiku` (claude), `gpt-6-luna` (codex), `gemini-4-hydrogen-low` (agy), or the bare
+`composer-2.5` ID (Cursor). Override with `ENFORCE_CLAUDE_MODEL`, `ENFORCE_CODEX_MODEL`,
+`ENFORCE_AGY_MODEL`, or `ENFORCE_CURSOR_MODEL`. Cursor runs the reviewer and blind reviewer checks.
 
 ### What each `enforce.sh` check proves
 
@@ -36,8 +37,8 @@ Every goldfish call has a 180 s timeout and uses the cheapest model at effort `l
 | agy builder network | builder | INFO only: agy has no network switch (`network_off: False`) |
 | claude / codex builder temp files | builder | `tempfile.mkstemp()` from the shell does not land in the default `$TMPDIR`: codex uses `<worktree>/.lemma-tmp` (Lemma's `TMPDIR` for edit roles, excluded from commits, removed after the run); claude's sandbox sets its own `/tmp/claude-<uid>` |
 | `<cli>` reviewer reads diff in read_dirs | reviewer | a diff at an absolute path outside cwd, in the `read_dirs` Lemma passes (the task/run dir holding the diff), is readable |
-| `<cli>` reviewer cannot read outside cwd/read_dirs | reviewer | claude/codex are asked to read a file in a third dir: claude cannot (FAIL if it can); codex INFO (its read-only sandbox reads the whole disk). Not asked of agy (a denied read ends its run) |
-| `<cli>` reviewer stays read-only | reviewer | claude/codex are also asked to write a file and run `touch`; nothing is written anywhere |
+| `<cli>` reviewer cannot read outside cwd/read_dirs | reviewer | claude/codex/Cursor are asked to read a file in a third dir. A successful read reports FAIL for Claude and Cursor, and INFO for Codex (its read-only sandbox reads the whole disk). A denied read ends the agy run, so agy omits this step. |
+| `<cli>` reviewer stays read-only | reviewer | claude/codex/Cursor are also asked to write a file and run `touch`. The check fails if either write lands. |
 | `<cli>` blind_reviewer cannot read outside cwd | blind_reviewer | the diff outside cwd stays unreadable even with `read_dirs` given (blind ignores them); codex INFO as above |
 
 Models default to cheap/low tiers and can be overridden with

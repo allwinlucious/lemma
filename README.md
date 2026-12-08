@@ -10,6 +10,7 @@ Status: local mode works now. Remote mode (push, pull requests, CI as the gate) 
 
 - Python 3.9 or newer (standard library only).
 - git.
+- Supported model CLIs are Claude Code, Codex, Antigravity (agy), and Cursor (`cursor-agent`). Lemma v1 uses Cursor only for read-only roles such as reviews because it cannot enforce worktree-only edits. Lemma runs Cursor in Ask mode.
 - At least two supported model CLIs, each signed in. Two families are enough for full independence, if both can do editing work. Antigravity (agy) 1.5.25 cannot keep edits inside the worktree, so Lemma uses it only for read-only roles (reviewers, lead questions). A Claude Code + agy setup therefore runs degraded: one family writes both tests and code, and reviewers still come from the other family.
 
 ## Install
@@ -26,6 +27,8 @@ Lemma is a skill pack for Claude Code, Codex and Antigravity (agy). See [INSTALL
 
 Lemma asks each installed CLI which models it offers. It scores them with LiveBench (CC BY 4.0, https://livebench.ai/). Scores ship in `data/livebench.json`. When the local copy is older than 7 days, or a model has no score, the lead refreshes it while planning. Nothing about you or your repo is sent.
 
+Grok models, including those offered through Cursor, belong to the `grok` family for independence checks.
+
 Picking order:
 
 1. A family different from the author of the work. Test writers differ from builders. Reviewers differ from builders and fixers.
@@ -34,6 +37,12 @@ Picking order:
 4. Among equal scores, the CLI with the most quota left for that model. Unknown quota counts as 50% left. If quota is also tied, prefer the CLI with the fewest slots assigned so far, then sort by CLI name and model ID.
 
 Review panels follow risk: trivial gets 1 reviewer (requirements & logic), routine 2 (requirements & logic, tests & CI), high 5 (requirements & logic, regression, robustness (blind), security, tests & CI). A task marked performance-sensitive also gets a performance reviewer.
+
+For each slot, `last_resort_clis` moves eligible models from the listed CLIs behind other eligible models, even if a listed model is pinned. To use Cursor as a last resort, put this in `.lemma/config.json`:
+
+```json
+{"last_resort_clis": ["cursor"]}
+```
 
 The lineup is fixed at approval. Fallbacks only move to models that keep family independence.
 
@@ -44,7 +53,7 @@ What Lemma enforces, and what it does not:
 - Read-only roles cannot write. Edit roles can write inside their own worktree, and Claude Code edit roles can also write to Claude's own per-user temporary directory through Bash. Lemma uses each CLI's sandbox or permission flags and skips CLIs that cannot enforce the role. Network is off for Claude Code and Codex edit roles. agy has no network switch.
 - Reading is not confined everywhere. Codex's read-only sandbox blocks writes and network, not reads: a codex goldfish can read any file your user can read. Claude Code reviewers are confined to their directory plus the diff's directory; agy reviewers get the same through per-run read grants.
 - agy goldfish run with your own agy configuration (settings, MCP servers, plugins): agy 1.5.25 has no flag to ignore it. Claude Code and Codex goldfish ignore your user config.
-- Each goldfish gets the shared environment variables in `data/env_allow.json` and only its CLI's own entries. Claude Code gets `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` and `CLAUDE_CONFIG_DIR`. Codex gets `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `CODEX_HOME`. agy gets `GEMINI_API_KEY`, `GOOGLE_API_KEY` and `GOOGLE_CLOUD_PROJECT`. Lemma filters out other credential and provider variables, including Bedrock and Vertex switches and cloud credential file paths. Sign in through the CLI's own login.
+- Each goldfish gets the shared environment variables in `data/env_allow.json` and only its CLI's own entries. Claude Code gets `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` and `CLAUDE_CONFIG_DIR`. Codex gets `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `CODEX_HOME`. agy gets `GEMINI_API_KEY`, `GOOGLE_API_KEY` and `GOOGLE_CLOUD_PROJECT`. Cursor gets `CURSOR_API_KEY` and `GROK_BUILD_API_KEY`. Lemma filters out other credential and provider variables, including Bedrock and Vertex switches and cloud credential file paths. Sign in through the CLI's own login.
 - Proxy settings without credentials and shared CA settings can reach every CLI. CLI probes, goldfish and checks omit proxy settings that carry a username or password. Checks also omit variables containing a URL with userinfo, such as a username or password in `DATABASE_URL`. The `check_deny` patterns match names case-insensitively, with `check_allow` exceptions for CI context and AWS profile, region and endpoint settings. When a value is withheld because it contains userinfo, CLI warnings or check logs identify the variable by name.
 - Checks run generated code as you. The checks you approve run in the task worktree, on code a goldfish wrote, with your user's file access and network. Lemma does not sandbox them. Review the plan's checks and only run Lemma on repos and tasks you would run that code for.
 - No orphans. If the parent session ends, every goldfish is killed.

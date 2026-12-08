@@ -40,6 +40,46 @@
     "tier": "fast"
   },
   {
+    "pattern": "claude-*-opus",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
+    "pattern": "claude-*-opus-*",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
+    "pattern": "claude-*-fable",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
+    "pattern": "claude-*-fable-*",
+    "family": "claude",
+    "tier": "strong"
+  },
+  {
+    "pattern": "claude-*-haiku",
+    "family": "claude",
+    "tier": "fast"
+  },
+  {
+    "pattern": "claude-*-haiku-*",
+    "family": "claude",
+    "tier": "fast"
+  },
+  {
+    "pattern": "claude-*-sonnet",
+    "family": "claude",
+    "tier": "mid"
+  },
+  {
+    "pattern": "claude-*-sonnet-*",
+    "family": "claude",
+    "tier": "mid"
+  },
+  {
     "pattern": "gemini-*-argon",
     "family": "gemini",
     "tier": "strong"
@@ -102,6 +142,31 @@
   {
     "pattern": "gpt-*",
     "family": "gpt",
+    "tier": "mid"
+  },
+  {
+    "pattern": "grok-4.7*",
+    "family": "grok",
+    "tier": "strong"
+  },
+  {
+    "pattern": "cursor-grok-4.7*",
+    "family": "grok",
+    "tier": "strong"
+  },
+  {
+    "pattern": "grok-*",
+    "family": "grok",
+    "tier": "mid"
+  },
+  {
+    "pattern": "cursor-grok-*",
+    "family": "grok",
+    "tier": "mid"
+  },
+  {
+    "pattern": "composer-*",
+    "family": "cursor",
     "tier": "mid"
   }
 ]

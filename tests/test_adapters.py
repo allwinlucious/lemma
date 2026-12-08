@@ -5,6 +5,7 @@ import pytest
 
 from lemma.adapters import get_adapter
 from lemma.adapters.base import (ROLE_EDIT, ROLE_READ_ONLY, RunStatus, classify_status)
+from lemma.manifest import CLIS
 from lemma.proc import Result, Supervisor
 
 SLOT = {"cli": "x", "model": "m1", "effort": "high", "family": "f"}
@@ -58,12 +59,16 @@ def test_agy_effort_suffix_replaced():
     assert plain[plain.index("--model") + 1] == "gemini-3-high"  # R6
 
 
-def test_no_bypass_flags_ever():
-    for cli in ("claude", "codex", "agy"):
-        for role in ALL_ROLES:
-            a, _ = _argv(cli, role)
-            assert not any("dangerously" in x or "bypass" in x.lower() for x in a)
-            assert "danger-full-access" not in a
+@pytest.mark.parametrize("cli", CLIS)
+def test_no_bypass_flags_ever(cli):
+    for role in ALL_ROLES:
+        a, _ = _argv(cli, role)
+        assert not any("dangerously" in x or "bypass" in x.lower() for x in a)
+        assert "danger-full-access" not in a
+        if cli == "cursor":
+            assert _values(a, "--mode") == ["ask"]
+            assert not set(CURSOR_FORBIDDEN) & set(a)
+            assert "disabled" not in _values(a, "--sandbox")
 
 
 def test_plan_reviewer_is_read_only():
@@ -145,7 +150,7 @@ CAPS = {"read_only", "worktree_edits", "network_off", "per_run_grants"}
 
 
 def test_capabilities_shape_and_values():
-    for cli in ("claude", "codex", "agy"):
+    for cli in CLIS:
         caps = get_adapter(cli).capabilities()
         assert set(caps) == CAPS and all(isinstance(v, bool) for v in caps.values())
     assert all(get_adapter("codex").capabilities().values())
@@ -157,12 +162,12 @@ def test_capabilities_shape_and_values():
     assert agy["read_only"] and agy["per_run_grants"]
 
 
-def test_can_enforce_per_role():
-    for cli in ("claude", "codex", "agy"):
-        ad = get_adapter(cli)
-        for role in ALL_ROLES:
-            want = not (cli == "agy" and role in ROLE_EDIT)
-            assert ad.can_enforce(role) is want, (cli, role)
+@pytest.mark.parametrize("cli", CLIS)
+def test_can_enforce_per_role(cli):
+    ad = get_adapter(cli)
+    for role in ALL_ROLES:
+        want = not (cli in ("agy", "cursor") and role in ROLE_EDIT)
+        assert ad.can_enforce(role) is want, (cli, role)
 
 
 def test_can_enforce_follows_capabilities():
@@ -229,10 +234,11 @@ def _cwd(tmp_path):
     return cwd
 
 
-@pytest.mark.parametrize("cli", ["claude", "codex", "agy"])
+@pytest.mark.parametrize("cli", CLIS)
 def test_run_with_fake_cli_ok(tmp_path, fake_path, cli):
-    env = fake_path([{"cli": cli, "stdout": "hi"}])
-    res = get_adapter(cli).run(EnvSup(env), "reviewer", SLOT, _cwd(tmp_path), "prompt", 30)
+    adapter = get_adapter(cli)
+    env = fake_path([{"cli": adapter.binary or cli, "stdout": "hi"}])
+    res = adapter.run(EnvSup(env), "reviewer", SLOT, _cwd(tmp_path), "prompt", 30)
     assert res.status == RunStatus.OK and res.output == "hi"
 
 
@@ -251,19 +257,28 @@ def test_detect(fake_path):
     assert get_adapter("claude").detect(EnvSup(env)).installed is True
 
 
-@pytest.mark.parametrize("cli", ["claude", "codex", "agy"])
+@pytest.mark.parametrize("cli", CLIS)
 def test_large_prompt_reaches_cli_intact(tmp_path, fake_path, cli):
     big = "x" * (200 * 1024)
-    env = fake_path([{"cli": cli, "stdout": "ok"}])
+    adapter = get_adapter(cli)
+    env = fake_path([{"cli": adapter.binary or cli, "stdout": "ok"}])
     cwd = _cwd(tmp_path)
+    if cli == "cursor":
+        # Capture stdin in the executable shim before the scenario fake runs.
+        shim = Path(env["PATH"].split(":", 1)[0]) / adapter.binary
+        shim.write_text("#!/bin/sh\ncat > cursor.stdin\n" + shim.read_text().split("\n", 1)[1])
     sup = EnvSup(env)
-    res = get_adapter(cli).run(sup, "reviewer", SLOT, cwd, big, 30)
+    res = adapter.run(sup, "reviewer", SLOT, cwd, big, 30)
     assert res.status == RunStatus.OK
     log = json.loads(Path(env["LEMMA_FAKE_LOG"]).read_text().splitlines()[0])
     if cli == "agy":
         assert sup.prompt_size == 200 * 1024
         assert "./.lemma-prompt.md" in log["argv"][log["argv"].index("-p") + 1]
         assert not (cwd / ".lemma-prompt.md").exists()
+    elif cli == "cursor":
+        assert (cwd / "cursor.stdin").read_bytes() == big.encode("utf-8")
+        assert log["argv"][-2:] == ["--workspace", str(cwd)]
+        assert _values(log["argv"], "--mode") == ["ask"]
     else:
         assert log["stdin_len"] == 200 * 1024
 
@@ -323,12 +338,13 @@ def test_codex_read_dirs_change_nothing():
     assert _argv_rd("codex", "reviewer", [Path("/run/T1")]) == _argv("codex", "reviewer")
 
 
-@pytest.mark.parametrize("cli", ["claude", "codex", "agy"])
+@pytest.mark.parametrize("cli", CLIS)
 def test_edit_role_tmpdir_inside_worktree(tmp_path, fake_path, cli):
     dump = tmp_path / "env.json"
-    env = fake_path([{"cli": cli, "stdout": "ok", "dump_env": str(dump)}])
+    adapter = get_adapter(cli)
+    env = fake_path([{"cli": adapter.binary or cli, "stdout": "ok", "dump_env": str(dump)}])
     cwd = _cwd(tmp_path)
-    get_adapter(cli).run(EnvSup(env), "builder", SLOT, cwd, "p", 30)
+    adapter.run(EnvSup(env), "builder", SLOT, cwd, "p", 30)
     got = json.loads(dump.read_text())
     assert got["TMPDIR"] == str(cwd / ".lemma-tmp")
     assert not (cwd / ".lemma-tmp").exists()  # removed after the run
@@ -493,3 +509,80 @@ def test_credit_failure_on_stderr_marks_model_unavailable(message):
 ])
 def test_failure_diagnostics_use_stdout_and_output_file(stdout, output, status):
     assert classify_status(R(1, stdout), output) == status
+
+
+CURSOR_SLOT = {"cli": "cursor", "model": "grok-4.7", "effort": "high", "family": "grok",
+               "efforts": ["low", "medium", "high", "xhigh"]}
+CURSOR_FORBIDDEN = ("--force", "-f", "--yolo", "--approve-mcps", "--sandbox=disabled")
+
+
+def _cursor_argv(role, slot=CURSOR_SLOT, read_dirs=(), prompt="the prompt"):
+    return get_adapter("cursor").argv(role, slot, Path("/w"), prompt, Path("/o/out.txt"), 60,
+                                      read_dirs=read_dirs)
+
+
+def _values(a, flag):
+    return [a[i + 1] for i, x in enumerate(a) if x == flag]
+
+
+def test_cursor_reviewer_argv_read_only():
+    """R1: read-only roles run in ask mode, prompt last, never with a bypass flag."""
+    for role in sorted(ROLE_READ_ONLY):
+        a, stdin = _cursor_argv(role)
+        assert a[0] == "cursor-agent" and "-p" in a and "--trust" in a
+        assert _values(a, "--output-format") == ["text"]
+        assert _values(a, "--model") == ["grok-4.7-high"]
+        assert _values(a, "--mode") == ["ask"]
+        assert _values(a, "--workspace") == ["/w"]
+        assert a[-1] == "the prompt" and a.count("the prompt") == 1 and stdin is None
+        assert not set(CURSOR_FORBIDDEN) & set(a)
+        assert "disabled" not in _values(a, "--sandbox")
+        assert "--add-dir" not in a
+
+
+def test_cursor_argv_bare_model_has_no_effort_suffix():
+    """R1: a bare id (efforts []) is passed as offered, marked by bare_model as for agy."""
+    slot = dict(CURSOR_SLOT, model="gpt-5.2", bare_model="gpt-5.2", family="gpt", efforts=[])
+    a, _ = _cursor_argv("reviewer", slot)
+    assert _values(a, "--model") == ["gpt-5.2"]
+
+
+def test_cursor_reviewer_adds_each_read_dir():
+    """R1: one --add-dir per read_dirs entry, before the prompt."""
+    a, _ = _cursor_argv("reviewer", read_dirs=[Path("/d/one"), Path("/d/two")])
+    assert _values(a, "--add-dir") == ["/d/one", "/d/two"]
+    assert a[-1] == "the prompt"
+
+
+def test_cursor_blind_reviewer_no_add_dir():
+    """R1: a blind reviewer ignores read_dirs."""
+    a, _ = _cursor_argv("blind_reviewer", read_dirs=[Path("/d/one")])
+    assert "--add-dir" not in a and "/d/one" not in a
+    assert _values(a, "--mode") == ["ask"] and _values(a, "--workspace") == ["/w"]
+
+
+def test_cursor_capabilities_no_edits():
+    """R1: read-only only in v1, so no edit role can be enforced."""
+    ad = get_adapter("cursor")
+    assert ad.cli == "cursor"
+    caps = ad.capabilities()
+    assert set(caps) == CAPS and all(isinstance(v, bool) for v in caps.values())
+    assert caps["read_only"] is True and caps["worktree_edits"] is False
+    for role in ALL_ROLES:
+        assert ad.can_enforce(role) is (role in ROLE_READ_ONLY), role
+
+
+def test_cursor_run_invokes_cursor_agent(tmp_path, fake_path):
+    """R1: the cli is `cursor`, the binary run is `cursor-agent`."""
+    env = fake_path([{"cli": "cursor-agent", "stdout": "hi"}])
+    res = get_adapter("cursor").run(EnvSup(env), "reviewer", CURSOR_SLOT, _cwd(tmp_path),
+                                    "prompt", 30)
+    assert res.status == RunStatus.OK and res.output == "hi"
+    log = json.loads(Path(env["LEMMA_FAKE_LOG"]).read_text().splitlines()[0])
+    assert log["argv"][0] == "cursor-agent" and log["argv"][-1] == "prompt"
+
+
+def test_cursor_effort_suffix_replaced():
+    slot = dict(CURSOR_SLOT, model="grok-4.7-high", effort="low")
+    a, _ = _cursor_argv("reviewer", slot)
+    assert _values(a, "--model") == ["grok-4.7-low"]

@@ -76,3 +76,34 @@ def test_gemini_tier_survives_effort_stripping_across_versions():
                  "gemini-pro-orchestrator-neon"):
         assert classify(base, table) == classify(base + "-high", table) == ("gemini", "strong")
         assert classify(base + "ate", table) == ("gemini", "mid")
+
+
+def test_grok_family_and_tiers():
+    """R2: grok-4.7 is strong, other grok ids mid, with or without the cursor- prefix."""
+    t = load_families()
+    for mid in ("grok-4.7", "grok-4.7-high"):
+        assert classify(mid, t) == ("grok", "strong"), mid
+    for mid in ("grok-4.5", "grok-code-1", "cursor-grok-4.5", "cursor-grok-4.5-high"):
+        assert classify(mid, t) == ("grok", "mid"), mid
+    # the spec does not settle the tier of the prefixed 4.7 spelling, only its family
+    assert classify("cursor-grok-4.7", t)[0] == "grok"
+
+
+def test_composer_family():
+    """R2: composer models are the cursor family, tier mid."""
+    t = load_families()
+    for mid in ("composer-2.5", "composer-3"):
+        assert classify(mid, t) == ("cursor", "mid"), mid
+
+
+def test_cursor_claude_gpt_ids_map():
+    """R2: Cursor's claude-* and gpt-* ids (bases and full ids) join the existing families."""
+    t = load_families()
+    for mid in ("claude-sonnet-5-thinking", "claude-sonnet-5-thinking-high",
+                "claude-opus-5-5-thinking", "claude-fable-5-2-thinking-max",
+                "claude-5-sonnet-thinking-high"):
+        fam = classify(mid, t)
+        assert fam is not None and fam[0] == "claude", mid
+    for mid in ("gpt-5.2", "gpt-5.3-codex", "gpt-5.3-codex-xhigh"):
+        fam = classify(mid, t)
+        assert fam is not None and fam[0] == "gpt", mid

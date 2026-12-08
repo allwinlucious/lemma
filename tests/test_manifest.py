@@ -205,8 +205,8 @@ def test_check_needs_name_and_cmd(make_manifest, check):
 
 def test_slot_cli_must_be_known(make_manifest):
     m = make_manifest()
-    m["lineup"]["T1"]["builder"][0]["cli"] = "cursor"
-    assert has(validate(m), "lineup.T1.builder[0]", "cursor", "claude|codex|agy")
+    m["lineup"]["T1"]["builder"][0]["cli"] = "unknown-cli"
+    assert has(validate(m), "lineup.T1.builder[0]", "unknown-cli", "claude|codex|agy|cursor")
     m = make_manifest()
     m["lead"]["cli"] = "gpt"
     assert has(validate(m), "lead", "gpt")
