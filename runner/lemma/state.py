@@ -1,9 +1,9 @@
-"""Crash-safe run state: atomic state.json, intents, event log, PID lock."""
+"""Crash-safe run state: atomic state.json, intents, event log, and run lock."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -20,21 +20,12 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 class StateStore:
     def __init__(self, run_dir: Path):
         self.run_dir = Path(run_dir)
         self.path = self.run_dir / "state.json"
         self.lock_path = self.run_dir / "lock"
+        self._lock = None
 
     def init(self, manifest: dict, manifest_hash: str) -> None:
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -89,43 +80,32 @@ class StateStore:
         return self.load()["intent"]
 
     def log(self, task_id, message: str) -> None:
+        self._save_event(self.load(), task_id, message)
+
+    def note(self, task_id: str, message: str) -> None:
         st = self.load()
+        task = st["tasks"][task_id]
+        task["notes"] = (task.get("notes") or []) + [message]
+        self._save_event(st, task_id, message)
+
+    def _save_event(self, st, task_id, message):
         st["events"].append({"ts": _now(), "task": task_id, "message": message})
         self.save(st)
 
-    def _read_lock_pid(self):
-        try:
-            return int(self.lock_path.read_text().strip())
-        except (OSError, ValueError):
-            return None
-
     def acquire_lock(self) -> None:
         self.run_dir.mkdir(parents=True, exist_ok=True)
-        for attempt in (0, 1):
-            try:
-                fd = os.open(str(self.lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-            except FileExistsError:
-                pid = self._read_lock_pid()
-                if pid is None:
-                    # may be a creator mid-write: re-read once before calling it stale
-                    time.sleep(0.05)
-                    pid = self._read_lock_pid()
-                if pid is not None and (pid == os.getpid() or _alive(pid)):
-                    raise LockHeld("run is locked by pid %d" % pid)
-                if attempt == 1:
-                    raise LockHeld("could not take over stale lock")
-                try:
-                    os.unlink(str(self.lock_path))
-                except FileNotFoundError:
-                    pass
-                continue
-            with os.fdopen(fd, "w") as f:
-                f.write(str(os.getpid()))
-            return
+        lock = self.lock_path.open("a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock.close()
+            raise LockHeld("run is locked") from None
+        except BaseException:
+            lock.close()
+            raise
+        self._lock = lock
 
     def release_lock(self) -> None:
-        try:
-            if int(self.lock_path.read_text().strip()) == os.getpid():
-                self.lock_path.unlink()
-        except (OSError, ValueError):
-            pass
+        if self._lock is not None:
+            self._lock.close()
+            self._lock = None

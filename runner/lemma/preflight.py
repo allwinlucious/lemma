@@ -1,11 +1,8 @@
 """Checks shown at the approval gate before a run starts. Empty list = ready."""
 from __future__ import annotations
 
-import re
-import shlex
 import shutil
 import subprocess
-from collections import deque
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
@@ -40,112 +37,6 @@ def _offered(model: str, infos) -> bool:
     want = normalize(model)
     return any(model in (m.id, m.base) or want in (normalize(m.id), normalize(m.base))
                for m in infos)
-
-
-_BUILTINS = {"cd", "export", "source", ".", "test", "[", "exit", "true", "false",
-             "set", "unset", "eval", "exec", ":"}
-# shell keywords: these lead into a command (dropped, the next word is checked) ...
-_LEADING = {"if", "then", "else", "elif", "while", "until", "do", "!", "{", "(",
-            "fi", "done", "esac", "}", ")"}
-# ... and these start a segment whose words are names or patterns, not commands
-_SKIP = {"for", "in", "function", "select"}
-_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_OPS = {"&&", "||", ";", "|", "&", ";;", "|&"}
-# Match longer operators first. Adjacent quoted and unquoted fragments form one word.
-_SHELL_TOKEN = re.compile(
-    r"""(?P<skip>[ \t\r\n]+|\#[^\n]*)|"""
-    r""";;|&&|\|\||\|&|<<-?|>>|<>|>&|<&|>\||[();<>|&]|"""
-    r"""(?:[^ \t\r\n();<>|&'"`\\]+|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|"""
-    r"""`(?:[^`\\]|\\[\s\S])*`)+"""
-)
-
-
-def _shell_words(cmd: str) -> Iterator[str]:
-    """Keep quotes in words so literal punctuation and shell operators stay distinct."""
-    start = 0
-    while start < len(cmd):
-        token = _SHELL_TOKEN.match(cmd, start)
-        if token is None:
-            raise ValueError("unclosed shell quote or escape")
-        if token.group("skip") is None:
-            yield token.group()
-        start = token.end()
-
-
-def _missing_word(cmd: str, repo: Path, path: Optional[str]) -> Optional[str]:
-    """First command word (per shell segment) not found on PATH or in the repo."""
-    try:
-        words = deque(_shell_words(cmd))
-    except ValueError:
-        return cmd
-
-    case_depth = 0
-    in_pattern = False
-    at_command = True
-    wrapper = None
-    while words:
-        word = words.popleft()
-        if in_pattern:
-            in_pattern = False
-            if word == "esac":
-                case_depth -= 1
-            else:
-                while words and word != ")":
-                    word = words.popleft()
-            continue
-        if word.startswith(("<", ">")):
-            if words:
-                words.popleft()
-            continue
-        if word in _OPS:
-            in_pattern = word == ";;" and case_depth > 0
-            at_command = True
-            wrapper = None
-            continue
-        if not at_command:
-            continue
-        if wrapper and word.startswith("-") and word != "-":
-            if word == "--":
-                wrapper = None
-            elif wrapper == "command" and ("v" in word or "V" in word):
-                at_command = False
-            continue
-        wrapper = None
-        if word in ("time", "command"):
-            wrapper = word
-            continue
-        if word == "case":
-            if words:
-                words.popleft()  # first word of the subject
-            depth = 0
-            while words:
-                word = words.popleft()
-                if word == "in" and depth == 0:
-                    case_depth += 1
-                    in_pattern = True
-                    break
-                if word == "(":
-                    depth += 1
-                elif word == ")":
-                    depth -= 1
-            continue
-        if word == "esac" and case_depth:
-            case_depth -= 1
-            continue
-        if _ASSIGN.match(word) or word in _LEADING:
-            continue
-        at_command = False
-        if word in _SKIP or word.startswith(("$", "`")):
-            continue
-        try:
-            word = shlex.split(word)[0]
-        except ValueError:
-            return cmd
-        if word in _BUILTINS or word.startswith(("$", "`")):
-            continue
-        if not (shutil.which(word, path=path) or (repo / word).is_file()):
-            return word
-    return None
 
 
 def _edit_families(discovered: dict, repo: Path, table: List[dict]) -> set:
@@ -215,10 +106,14 @@ def preflight(manifest: dict, sup, discovered: Optional[dict] = None) -> List[st
     clis = sorted({s["cli"] for _, _, s in slots}) or ["claude"]
     path = goldfish_env(clis[0]).get("PATH")
     for c in manifest.get("checks", []):
-        bad = _missing_word(c["cmd"], repo, path)
-        if bad is not None:
-            problems.append("check %s: command %r not found on PATH or in the repo"
-                            % (c["name"], bad))
+        syntax = subprocess.run(["/bin/sh", "-n"], input=c["cmd"], text=True, capture_output=True)
+        if syntax.returncode:
+            problems.append("check %s: %s" % (c["name"], syntax.stderr.strip()))
+        if "needs" not in c:
+            problems.append("warning: check %s: prerequisites not verified" % c["name"])
+        for need in c.get("needs", []):
+            if not (repo / need).exists() and ("/" in need or not shutil.which(need, path=path)):
+                problems.append("check %s: prerequisite %r not found" % (c["name"], need))
 
     inside = subprocess.run(["git", "-C", str(repo), "rev-parse", "--is-inside-work-tree"],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode == 0

@@ -37,11 +37,6 @@ class Scheduler:
         self.store.save(st)
         return result
 
-    def _note(self, tid: str, message: str) -> None:
-        notes = list(self.store.load()["tasks"][tid].get("notes") or [])
-        self.store.set_task(tid, notes=notes + [message])
-        self.store.log(tid, message)
-
     # --- run -----------------------------------------------------------------------
 
     def _ensure_run_branch(self) -> None:
@@ -84,13 +79,13 @@ class Scheduler:
         if waiting:
             if state != "blocked":
                 self.store.set_task(tid, state="blocked")
-                self._note(tid, "blocked: dependency %s not merged" % ", ".join(waiting))
+                self.store.note(tid, "blocked: dependency %s not merged" % ", ".join(waiting))
             return
         try:
             self.pipe.execute(tid)
         except gitops.GitError as e:
             self.store.set_task(tid, state="failed")
-            self._note(tid, "git error: %s" % e)
+            self.store.note(tid, "git error: %s" % e)
 
     # --- final gate ------------------------------------------------------------------
 

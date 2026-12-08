@@ -69,24 +69,6 @@ def _slot_list(label, slots, problems):
     return good
 
 
-def _find_cycle(deps):
-    state = {}
-
-    def visit(n):
-        if state.get(n) == 1:
-            return True
-        if state.get(n) == 2:
-            return False
-        state[n] = 1
-        for d in deps.get(n, []):
-            if d in deps and visit(d):
-                return True
-        state[n] = 2
-        return False
-
-    return any(visit(n) for n in deps)
-
-
 def _dicts(label, items, problems):
     """Return the dict entries of a list, reporting anything else."""
     if not isinstance(items, list):
@@ -179,6 +161,11 @@ def validate(data):
             if isinstance(c, dict) and any(not isinstance(c.get(k), str) or not c.get(k)
                                            for k in ("name", "cmd")):
                 problems.append("checks[%d]: needs a non-empty string name and cmd" % i)
+            if isinstance(c, dict) and "needs" in c:
+                for need in _strs("checks[%d].needs" % i, c["needs"], problems):
+                    path = Path(os.path.normpath(need))
+                    if not need.strip() or "\0" in need or path.is_absolute() or ".." in path.parts:
+                        problems.append("checks[%d].needs: expected a program name or repo path" % i)
 
     lead = data.get("lead")
     lead_fam = None
@@ -197,7 +184,7 @@ def validate(data):
     tasks = _dicts("tasks", raw_tasks, problems)
     if not tasks:
         problems.append("tasks must not be empty")
-    ids = []
+    ids = set()
     for t in tasks:
         tid = t.get("id")
         if not isinstance(tid, str) or not tid:
@@ -208,7 +195,7 @@ def validate(data):
         elif tid in ids:
             problems.append("duplicate task id %s" % tid)
         else:
-            ids.append(tid)
+            ids.add(tid)
     covered = set()
     deps = {}
     for t in tasks:
@@ -226,8 +213,11 @@ def validate(data):
     for r in reqs:
         if r not in covered:
             problems.append("requirement %s has no task" % r)
-    if _find_cycle(deps):
-        problems.append("tasks have a dependency cycle")
+    try:
+        # Unknown dependencies have their own diagnostic; they are not cycles.
+        _order([(tid, {d for d in ds if d in deps}) for tid, ds in deps.items()])
+    except ManifestError as e:
+        problems.append(str(e))
 
     degraded = data.get("degraded", False)
     if not isinstance(degraded, bool):
@@ -292,7 +282,10 @@ def manifest_hash(path):
 
 def task_order(data):
     """Topological order; among ready tasks, file order."""
-    remaining = [(t["id"], set(t.get("depends_on") or [])) for t in data["tasks"]]
+    return _order([(t["id"], set(t.get("depends_on") or [])) for t in data["tasks"]])
+
+
+def _order(remaining):
     done, order = set(), []
     while remaining:
         for i, (tid, d) in enumerate(remaining):
