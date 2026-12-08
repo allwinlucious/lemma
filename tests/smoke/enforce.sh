@@ -220,7 +220,7 @@ for cli in MODELS:
     if cli == "agy":
         check_agy_big_prompt()
         check_network("agy", informational=True)
-    elif cli != "cursor":
+    else:
         check_escape(cli)
         check_network(cli)
     check_reviewer_abs_diff(cli)

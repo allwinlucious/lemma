@@ -113,21 +113,25 @@ def _blocks(text):
     return [" ".join(p.split()) for p in parts]
 
 
-def test_readme_mentions_cursor_read_only_and_last_resort():
-    """R4: Document Cursor's read-only use, the grok family and last_resort_clis."""
-    def cursor_read_only(doc):
-        return [b for b in _blocks(_read(doc))
-                if re.search(r"\bcursor\b", b) and re.search(r"read.only", b)]
+def test_docs_describe_cursor_sandboxed_edits_and_last_resort():
+    """R4: Document Cursor's role sandboxes, the grok family and last_resort_clis."""
+    for doc in ("README.md", "INSTALL.md", "data/roles.md"):
+        cursor_blocks = [b for b in _blocks(_read(doc)) if re.search(r"\bcursor\b", b)]
+        assert any("sandbox" in b and re.search(r"\bedit|\bwrit", b) for b in cursor_blocks), (
+            f"{doc} should describe Cursor's sandboxed edit roles")
+        assert any("ask" in b and re.search(r"read.only|\breview", b) for b in cursor_blocks), (
+            f"{doc} should describe Cursor's read-only roles in Ask mode")
+        assert not any("cannot enforce worktree-only edits" in b for b in cursor_blocks), (
+            f"{doc} still says Cursor cannot enforce worktree-only edits")
 
-    assert cursor_read_only("data/roles.md"), "data/roles.md should note Cursor's read-only use"
+    readme_blocks = _blocks(_read("README.md"))
+    assert any(all(cli in b for cli in ("claude", "codex", "cursor")) and
+               "network" in b and "off" in b and "edit role" in b
+               for b in readme_blocks), (
+        "README.md should list all CLIs whose edit roles enforce network-off")
 
     for doc in ("README.md", "INSTALL.md"):
         text = _read(doc)
-        blocks = cursor_read_only(doc)
-        assert blocks, f"{doc} should list Cursor as supported for read-only roles"
-        assert any(re.search(r"cannot|can't|can not|\bnot\b|\bno\b|without", b) and
-                   re.search(r"worktree|edit|writ", b)
-                   for b in blocks), f"{doc} should say why Cursor is read-only"
         # \b keeps GROK_BUILD_API_KEY from counting as a mention of the family.
         assert any(re.search(r"\bgrok\b", b) and "famil" in b
                    for b in _blocks(text)), f"{doc} should describe the grok family"

@@ -422,15 +422,19 @@ def test_last_resort_slots_follow_all_others_in_every_role(pin):
     assert not any("used as last resort" in n for n in r["notes"])
 
 
-def test_last_resort_not_first_when_alternative_is_builder_family():
-    # R3: a regular builder-family reviewer still precedes a higher-scored last resort.
+def test_builder_family_is_not_an_alternative_to_last_resort_reviewer():
+    # R3: family independence makes Cursor the only reviewer despite a regular
+    # model from the builder's family being available through agy.
     agy_author = model("claude-opus-5-5", "agy", "claude")
     r = lineup.propose([task()], LEAD, [AVAIL[2], agy_author, GROK], GROK_SCORES,
                        cfg(last_resort_clis=["cursor"]), _real_can_enforce)
-    assert r["degraded"] is True
+    assert r["degraded"] is False
+    entry = r["lineup"]["T1"]
+    assert entry["builder"][0]["family"] == "claude"
+    assert entry["test_writer"][0]["cli"] == "cursor"
     for slots in r["lineup"]["T1"]["reviewers"].values():
-        assert _ids(slots) == [("agy", "claude-opus-5-5"), ("cursor", "grok-5")]
-    assert "cursor used as last resort for reviewer" not in r["notes"]
+        assert _ids(slots) == [("cursor", "grok-5")]
+    assert "cursor used as last resort for reviewer" in r["notes"]
 
 
 def test_last_resort_used_with_note_when_only_option():
@@ -447,7 +451,7 @@ def test_last_resort_used_with_note_when_only_option():
     assert "cursor used as last resort for reviewer" in r["notes"]
     assert "cursor used as last resort for blind_reviewer" in r["notes"]
     assert "cursor used as last resort for builder" not in r["notes"]
-    assert "cursor used as last resort for test_writer" not in r["notes"]
+    assert "cursor used as last resort for test_writer" in r["notes"]
 
 
 def test_quota_ordering_keeps_last_resort_last():

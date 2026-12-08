@@ -38,18 +38,16 @@ def test_cursor_bare_model_survives_lineup_and_manifest(make_manifest):
     models = [adapter.make_model("composer-2.5", "composer-2.5", []),
               get_adapter("codex").make_model("gpt-6.2-astra", "gpt-6.2-astra", ["high"]),
               get_adapter("claude").make_model("opus", "opus", ["high"])]
-    proposed = lineup.propose(run["tasks"], run["lead"], models, {}, DEFAULTS,
+    config = {**DEFAULTS, "pin": {"builder": ["composer-2.5"]}}
+    proposed = lineup.propose(run["tasks"], run["lead"], models, {}, config,
                              lambda cli, role: get_adapter(cli).can_enforce(role))
     run["lineup"] = proposed["lineup"]
-    entry = run["lineup"]["T1"]
-    edits = entry["builder"] + entry["test_writer"] + run["lineup"]["_final"]["test_writer"]
-    assert all(slot["cli"] != "cursor" for slot in edits)
-    slot = next(slot for slots in entry["reviewers"].values() for slot in slots
-                if slot["cli"] == "cursor")
+    slot = run["lineup"]["T1"]["builder"][0]
+    assert slot["cli"] == "cursor"
     assert slot["bare_model"] == slot["model"] == "composer-2.5"
     del slot["efforts"]
     assert manifest.validate(run) == []
-    argv, _ = adapter.argv("reviewer", slot, Path("/w"), "prompt", Path("/out"), 60)
+    argv, _ = adapter.argv("builder", slot, Path("/w"), "prompt", Path("/out"), 60)
     assert argv[argv.index("--model") + 1] == "composer-2.5"
 
 
