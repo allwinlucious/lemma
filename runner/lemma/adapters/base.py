@@ -6,7 +6,7 @@ import tempfile
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Iterator, List, Optional, Sequence, Tuple
 
 from lemma import NAME
 from lemma.envpolicy import goldfish_env
@@ -73,9 +73,11 @@ def write_failure_log(directory: Path, stem: str, stdout: str, stderr: str) -> s
 
 
 _RATE = re.compile(
-    r"^(?:(?:api )?error[: ]+[ \t]*)?(?:you['’]ve hit your usage limit\b"
-    r"|(?:(?:http(?: error| status)?|unexpected status) )?429\b"
-    r"|rate[ -]?limit(?:ed|s)?\b|quota (?:exceeded|exhausted)\b|too many requests\b)",
+    r"^(?:(?:api )?error:[^\r\n]*\b(?:429|too many requests|resource_exhausted"
+    r"|rate[ -]?limit(?:ed|s)?|quota|you['’]ve hit your usage limit)\b"
+    r"|you['’]ve hit your usage limit\b"
+    r"|(?:(?:error|http(?: error| status)?|unexpected status):?[ \t]+)?429\b"
+    r"|rate[ -]?limit(?:ed|s)?\b|quota (?:exceeded|exhausted)\b|too many requests\b)[^\r\n]*",
     re.I | re.M)
 _CREDIT_ERROR = re.compile(r"^error:[ \t]*insufficient_quota\b", re.I | re.M)
 _CREDIT_NOTICE = re.compile(
@@ -85,9 +87,15 @@ _AUTH = re.compile(r"please run /login|please sign in|not logged in|invalid api 
                    r"|authentication (failed|required)|unauthori[sz]ed", re.I)
 # stdout also carries project output (test runs, logs): only the CLIs' own sign-in messages
 # count there; generic words like "401 Unauthorized" count on stderr only.
-_AUTH_STDOUT = re.compile(
+_AUTH_NOTICE = re.compile(
     r"^(?:(?:please sign in|not logged in|invalid api key|please run /login)\b"
-    r"|oauth token has expired · please run /login[.!]?[ \t]*\r?$)", re.I | re.M)
+    r"|(?:api )?error:[^\r\n]*\b401\b"
+    r"|[^\r\n]* · please run /login[.!]?[ \t]*\r?$)", re.I | re.M)
+
+
+def rate_limit_lines(text: str) -> Iterator[str]:
+    for match in _RATE.finditer(text):
+        yield match.group()
 
 
 def diagnostic_stdout(stdout: str, output: str) -> str:
@@ -111,9 +119,9 @@ def classify_status(result: Result, output: Optional[str] = None) -> RunStatus:
             s.strip().lower() == "insufficient_quota" or _CREDIT_NOTICE.fullmatch(s.strip())
             for s in (result.stdout, result.stderr, text)):
         return RunStatus.UNAVAILABLE
-    if _RATE.search(blob):
+    if any(rate_limit_lines(blob)):
         return RunStatus.RATE_LIMITED
-    if _AUTH.search(result.stderr) or _AUTH_STDOUT.search(stdout):
+    if _AUTH.search(result.stderr) or _AUTH_NOTICE.search(blob):
         return RunStatus.AUTH_ERROR
     return RunStatus.ERROR
 

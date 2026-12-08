@@ -8,16 +8,19 @@ from pathlib import Path
 from typing import Callable, Collection, List, Optional, Sequence, Tuple
 
 from .adapters import get_adapter
-from .adapters.base import RunResult, RunStatus, diagnostic_stdout, write_failure_log
+from .adapters.base import (RunResult, RunStatus, diagnostic_stdout, rate_limit_lines,
+                           write_failure_log)
 from .families import independent
 
 RETRY_SAME = (RunStatus.RATE_LIMITED, RunStatus.TIMEOUT)  # retried after backoff_s
 _MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+UnavailableKey = Tuple[str, Optional[str]]
 
 
 class SlotsExhausted(Exception):
     def __init__(self, role: str, reason: Optional[str] = None):
-        super().__init__(role)
+        super().__init__("failed to run %s: %s" % (role, reason) if reason else
+                         "no independent model available for %s" % role)
         self.role = role
         self.reason = reason
 
@@ -52,11 +55,14 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
                        before_retry: Optional[Callable[[], None]] = None,
                        skip: Optional[Callable[[dict, str], None]] = None,
                        read_dirs: Sequence[Path] = (), unavailable: Optional[set] = None,
-                       log_dir: Optional[Path] = None) -> Tuple[RunResult, dict]:
+                       log_dir: Optional[Path] = None,
+                       on_unavailable: Optional[Callable[[UnavailableKey], None]] = None,
+                       ) -> Tuple[RunResult, dict]:
     """Run the first slot not of an excluded family; returns only OK results.
 
     RATE_LIMITED/TIMEOUT retry the same slot once after backoff_s, ERROR retries it once
     at once. Credit refusals exclude the model, and distant resets exclude the CLI.
+    on_unavailable(key) is called when either exclusion is added.
     record(event) gets the role, persona, from/to slots, reason and available failure logs;
     log(message) gets progress lines;
     before_retry() runs before every attempt but the first; skip(slot, family) is called for
@@ -111,14 +117,20 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
                 say("%s: %s on %s (see %s)" % (key, reason, slot_name(slot), name))
             if res is None or res.status == RunStatus.AUTH_ERROR:
                 break
+            if res.status == RunStatus.RATE_LIMITED:
+                now = datetime.now()
+                if any(distant_reset(line, timeout_s, now)
+                       for line in rate_limit_lines(stderr + "\n" + stdout)):
+                    unavailable.add(cli)
+                    if on_unavailable is not None:
+                        on_unavailable(cli)
+                    say("%s: %s unavailable for this run (distant reset)" % (key, slot["cli"]))
+                    break
             if res.status == RunStatus.UNAVAILABLE:
                 unavailable.add(model)
+                if on_unavailable is not None:
+                    on_unavailable(model)
                 say("%s: %s unavailable for this run" % (key, slot_name(slot)))
-                break
-            if res.status == RunStatus.RATE_LIMITED and distant_reset(
-                    stderr + "\n" + stdout, timeout_s, datetime.now()):
-                unavailable.add(cli)
-                say("%s: %s unavailable for this run (distant reset)" % (key, slot["cli"]))
                 break
             if attempt == 1:
                 break
