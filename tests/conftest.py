@@ -3,6 +3,11 @@ import copy
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def isolate_user_config(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+
+
 # --- manifest fixtures (Task 2) ---
 
 def _slot(cli, model, effort, family):

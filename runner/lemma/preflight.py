@@ -5,10 +5,12 @@ import re
 import shlex
 import shutil
 import subprocess
+from collections import deque
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
 from lemma.adapters import get_adapter
+from lemma.adapters.agy import _SUFFIX as _AGY_EFFORT_SUFFIX
 from lemma.discovery import discover
 from lemma.config import load_config
 from lemma.envpolicy import goldfish_env
@@ -40,61 +42,127 @@ def _offered(model: str, infos) -> bool:
 
 
 _BUILTINS = {"cd", "export", "source", ".", "test", "[", "exit", "true", "false",
-             "set", "unset", "eval", "exec", ":", "command"}
+             "set", "unset", "eval", "exec", ":"}
 # shell keywords: these lead into a command (dropped, the next word is checked) ...
-_LEADING = {"if", "then", "else", "elif", "while", "until", "do", "!", "time", "{", "(",
+_LEADING = {"if", "then", "else", "elif", "while", "until", "do", "!", "{", "(",
             "fi", "done", "esac", "}", ")"}
 # ... and these start a segment whose words are names or patterns, not commands
-_SKIP = {"for", "case", "in", "function", "select"}
+_SKIP = {"for", "in", "function", "select"}
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _OPS = {"&&", "||", ";", "|", "&", ";;", "|&"}
+# Match longer operators first. Adjacent quoted and unquoted fragments form one word.
+_SHELL_TOKEN = re.compile(
+    r"""(?P<skip>[ \t\r\n]+|\#[^\n]*)|"""
+    r""";;|&&|\|\||\|&|<<-?|>>|<>|>&|<&|>\||[();<>|&]|"""
+    r"""(?:[^ \t\r\n();<>|&'"`\\]+|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|"""
+    r"""`(?:[^`\\]|\\[\s\S])*`)+"""
+)
+
+
+def _shell_words(cmd: str) -> Iterator[str]:
+    """Keep quotes in words so literal punctuation and shell operators stay distinct."""
+    start = 0
+    while start < len(cmd):
+        token = _SHELL_TOKEN.match(cmd, start)
+        if token is None:
+            raise ValueError("unclosed shell quote or escape")
+        if token.group("skip") is None:
+            yield token.group()
+        start = token.end()
 
 
 def _missing_word(cmd: str, repo: Path, path: Optional[str]) -> Optional[str]:
     """First command word (per shell segment) not found on PATH or in the repo."""
     try:
-        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        toks = list(lex)
+        words = deque(_shell_words(cmd))
     except ValueError:
         return cmd
-    segs, cur = [], []
-    for t in toks:
-        if t in _OPS:
-            segs.append(cur)
-            cur = []
-        else:
-            cur.append(t)
-    segs.append(cur)
-    for seg in segs:
-        words = list(seg)
-        while words and (_ASSIGN.match(words[0]) or words[0] in _LEADING):
-            words.pop(0)
-        if not words or words[0] in _BUILTINS or words[0] in _SKIP:
+
+    case_depth = 0
+    in_pattern = False
+    at_command = True
+    wrapper = None
+    while words:
+        word = words.popleft()
+        if in_pattern:
+            in_pattern = False
+            if word == "esac":
+                case_depth -= 1
+            else:
+                while words and word != ")":
+                    word = words.popleft()
             continue
-        if words[0].startswith(("$", "`")):  # $VAR / $(...) / `...`: known only at run time
+        if word.startswith(("<", ">")):
+            if words:
+                words.popleft()
             continue
-        first = words[0]
-        if not (shutil.which(first, path=path) or (repo / first).is_file()):
-            return first
+        if word in _OPS:
+            in_pattern = word == ";;" and case_depth > 0
+            at_command = True
+            wrapper = None
+            continue
+        if not at_command:
+            continue
+        if wrapper and word.startswith("-") and word != "-":
+            if word == "--":
+                wrapper = None
+            elif wrapper == "command" and ("v" in word or "V" in word):
+                at_command = False
+            continue
+        wrapper = None
+        if word in ("time", "command"):
+            wrapper = word
+            continue
+        if word == "case":
+            if words:
+                words.popleft()  # first word of the subject
+            depth = 0
+            while words:
+                word = words.popleft()
+                if word == "in" and depth == 0:
+                    case_depth += 1
+                    in_pattern = True
+                    break
+                if word == "(":
+                    depth += 1
+                elif word == ")":
+                    depth -= 1
+            continue
+        if word == "esac" and case_depth:
+            case_depth -= 1
+            continue
+        if _ASSIGN.match(word) or word in _LEADING:
+            continue
+        at_command = False
+        if word in _SKIP or word.startswith(("$", "`")):
+            continue
+        try:
+            word = shlex.split(word)[0]
+        except ValueError:
+            return cmd
+        if word in _BUILTINS or word.startswith(("$", "`")):
+            continue
+        if not (shutil.which(word, path=path) or (repo / word).is_file()):
+            return word
     return None
 
 
-def _edit_families(discovered: dict, repo: Path) -> set:
-    """Families with a discovered, non-banned model whose CLI can enforce both edit roles
-    (the lineup's own test for degraded)."""
+def _edit_families(discovered: dict, repo: Path, table: List[dict]) -> set:
+    """Families with signed-in, non-banned models whose CLI can enforce builder."""
     cfg, _ = load_config(repo)
     banned_models = set(cfg.get("ban_models") or [])
     banned_fams = set(cfg.get("ban_families") or [])
     fams = set()
-    for cli, (_, models) in discovered.items():
-        ad = get_adapter(cli)
-        if not (ad.can_enforce("builder") and ad.can_enforce("test_writer")):
+    for cli, (info, models) in discovered.items():
+        if not (info.installed and info.signed_in and get_adapter(cli).can_enforce("builder")):
             continue
         for m in models:
-            if m.family and m.family not in banned_fams \
-                    and m.id not in banned_models and m.base not in banned_models:
-                fams.add(m.family)
+            if m.id in banned_models or m.base in banned_models:
+                continue
+            classified = classify(m.base, table) if not m.family else None
+            family = classified[0] if classified else m.family
+            if family and family not in banned_fams:
+                fams.add(family)
     return fams
 
 
@@ -102,14 +170,28 @@ def preflight(manifest: dict, sup, discovered: Optional[dict] = None) -> List[st
     problems: List[str] = []
     slots = list(_slots(manifest))
     if discovered is None:
-        discovered = discover(sup, sorted({s["cli"] for _, _, s in slots}))
+        discovered = (discover(sup) if manifest.get("degraded")
+                      else discover(sup, sorted({s["cli"] for _, _, s in slots})))
     table = load_families()
     for where, role, s in slots:
         label = "%s, %s (%s/%s)" % (where, role, s["cli"], s["model"])
-        if s["cli"] not in discovered:
+        info, models = discovered.get(s["cli"], (None, []))
+        if info is None or not (info.installed and info.signed_in):
             problems.append("%s: %s is not installed or not signed in" % (label, s["cli"]))
             continue
-        if not _offered(s["model"], discovered[s["cli"]][1]):
+        if s["cli"] == "agy":
+            model_id = s["model"]
+            if model_id == s.get("bare_model"):
+                offered = any(m.id == model_id and not m.efforts for m in models)
+            else:
+                base = _AGY_EFFORT_SUFFIX.sub("", model_id)
+                effort = s["effort"]
+                model_id = "%s-%s" % (base, effort)
+                offered = any(m.id == model_id or (m.base == base and effort in m.efforts)
+                              for m in models)
+            if not offered:
+                problems.append("%s: model %s is not offered by agy" % (label, model_id))
+        elif not _offered(s["model"], models):
             problems.append("%s: model %s is not offered by %s" % (label, s["model"], s["cli"]))
         if not get_adapter(s["cli"]).can_enforce(role):
             problems.append("%s: %s cannot enforce the %s role" % (label, s["cli"], role))
@@ -141,10 +223,13 @@ def preflight(manifest: dict, sup, discovered: Optional[dict] = None) -> List[st
             problems.append("base branch %s does not exist" % manifest["base_branch"])
 
     if manifest.get("degraded"):
-        editors = _edit_families(discovered, repo)
+        editors = _edit_families(discovered, repo, table)
         if len(editors) >= 2:
-            problems.append("run is marked degraded but models of %s can all write tests "
-                            "and code: re-run the lineup" % ", ".join(sorted(editors)))
-        else:
+            problems.append("run is marked degraded but these families can write independently: "
+                            "%s" % ", ".join(sorted(editors)))
+        elif editors:
             problems.append(DEGRADED_WARNING)
+        else:
+            problems.append("run is marked degraded but no signed-in, non-banned model can "
+                            "fill the builder role")
     return problems
