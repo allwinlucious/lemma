@@ -105,3 +105,34 @@ def test_docs_list_cli_environment_variables(doc):
     for cli in CLIS:
         missing = [name for name in allowlist[cli] if not re.search(rf"\b{re.escape(name)}\b", text)]
         assert not missing, f"{doc} omits {cli} environment variables {missing}"
+
+
+def _blocks(text):
+    """Lower-cased paragraphs, list items, headings and table rows, each on its own."""
+    parts = re.split(r"\n\s*\n|\n(?=\s*(?:[-*|#]|\d+\.)\s*)", text.lower())
+    return [" ".join(p.split()) for p in parts]
+
+
+def test_readme_mentions_cursor_read_only_and_last_resort():
+    """R4: Document Cursor's read-only use, the grok family and last_resort_clis."""
+    def cursor_read_only(doc):
+        return [b for b in _blocks(_read(doc))
+                if re.search(r"\bcursor\b", b) and re.search(r"read.only", b)]
+
+    assert cursor_read_only("data/roles.md"), "data/roles.md should note Cursor's read-only use"
+
+    for doc in ("README.md", "INSTALL.md"):
+        text = _read(doc)
+        blocks = cursor_read_only(doc)
+        assert blocks, f"{doc} should list Cursor as supported for read-only roles"
+        assert any(re.search(r"cannot|can't|can not|\bnot\b|\bno\b|without", b) and
+                   re.search(r"worktree|edit|writ", b)
+                   for b in blocks), f"{doc} should say why Cursor is read-only"
+        # \b keeps GROK_BUILD_API_KEY from counting as a mention of the family.
+        assert any(re.search(r"\bgrok\b", b) and "famil" in b
+                   for b in _blocks(text)), f"{doc} should describe the grok family"
+        examples = re.findall(r'"last_resort_clis"\s*:\s*(\[[^\]]*\])', text)
+        assert examples, f"{doc} should show a last_resort_clis config example"
+        for example in examples:
+            names = json.loads(example)
+            assert names and set(names) <= set(CLIS), f"{doc} has an invalid example: {example}"
