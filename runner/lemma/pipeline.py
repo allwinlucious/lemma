@@ -22,8 +22,9 @@ from .slots import SlotsExhausted, UnavailableKey, call_with_fallback
 from .verdict import panel_decision, parse_verdict
 
 SUBMISSION = ".%s-submission.md" % NAME
+NOTES = ".%s-notes.md" % NAME
 # never committed: Lemma's own files, the edit roles' TMPDIR and Claude Code's write log
-EXCLUDE = [SUBMISSION, ".%s-prompt.md" % NAME, ".%s-tmp/" % NAME, ".claude/.cc-writes"]
+EXCLUDE = [SUBMISSION, NOTES, ".%s-prompt.md" % NAME, ".%s-tmp/" % NAME, ".claude/.cc-writes"]
 BLIND = "robustness_blind"
 FINAL = "_final"  # lineup key and call_slot task_id of the final integration gate
 EDIT_ROLES = ("test_writer", "builder", "fixer")  # roles that change the task worktree
@@ -48,6 +49,13 @@ def task_branch(manifest: dict, task_id: str) -> str:
 
 def task_wt(manifest: dict, task_id: str) -> Path:
     return Path(manifest["repo"]) / ("." + NAME) / "worktrees" / manifest["run_id"] / task_id
+
+
+def commit_writer(wt: Path, start_head: str, message: str) -> None:
+    # Apply EXCLUDE to the writer's own commits as well as its uncommitted edits.
+    if gitops.head(wt, "HEAD") != start_head:
+        gitops.git(wt, "reset", "--soft", start_head)
+    gitops.commit_all(wt, message, EXCLUDE)
 
 
 def _bullets(items: List[str]) -> str:
@@ -131,8 +139,8 @@ class TaskPipeline:
         once at once. A second failure, AUTH_ERROR, UNAVAILABLE or a CLI that cannot
         start moves on. Model and CLI quota exclusions are saved across resumes.
         In the task worktree (or the run worktree, for the final gate) an edit role's retry
-        or fallback starts from the commit seen before the call, so a failed attempt's
-        partial edits never reach a commit.
+        or fallback starts from the commit seen before the call, except after a usage
+        limit: the next attempt in that chain continues the partial work.
         Every move to a fallback slot is appended to the task state as `swaps`.
         """
         key = role if persona is None else "%s:%s" % (role, persona)
@@ -152,9 +160,19 @@ class TaskPipeline:
         if role in EDIT_ROLES and Path(cwd) in (task_wt(self.m, task_id), self.run_wt):
             reset_to = gitops.head(cwd, "HEAD")
 
-            def before_retry():
+            def before_retry(failed=None):
+                if failed is not None and failed["reason"] == RunStatus.RATE_LIMITED.value:
+                    previous = failed["from"]
+                    return prompt.rstrip("\n") + (
+                        "\n\n## Handoff\n"
+                        "A previous agent (%s %s) hit its usage limit mid-task. Its partial "
+                        "work is in the working tree (see git status / git diff HEAD) and its "
+                        "progress notes are in %s if present. Continue from that work; "
+                        "redo a part only if it is wrong."
+                        % (previous["cli"], previous["model"], NOTES))
                 gitops.git(cwd, "reset", "-q", "--hard", reset_to)
                 gitops.git(cwd, "clean", "-fdq")
+                return prompt
 
         def entry(st: dict) -> dict:  # FINAL is not a task: its slots live under state["final"]
             return st["final"] if task_id == FINAL else st["tasks"][task_id]
@@ -227,6 +245,9 @@ class TaskPipeline:
                     raise RuntimeError("supervisor is shutting down")
                 if before_retry is not None:
                     before_retry()
+            finally:
+                if role in EDIT_ROLES:
+                    (Path(cwd) / NOTES).unlink(missing_ok=True)
         st = self.store.load()
         e = entry(st)
         e["slots"] = dict(e.get("slots") or {}, **{key: slot})
@@ -345,7 +366,7 @@ class TaskPipeline:
                                    builders[0]["family"])
         if (wt / SUBMISSION).exists():  # a stray report from the test writer is not the builder's
             (wt / SUBMISSION).unlink()
-        gitops.commit_all(wt, "%s(%s): tests" % (NAME, tid), EXCLUDE)
+        commit_writer(wt, base, "%s(%s): tests" % (NAME, tid))
         acc = gitops.changed_files(wt, base, "HEAD")
         acc_blobs = {f: self._blob(wt, f) for f in acc}
         self.store.set_task(tid, acceptance_files=acc)
@@ -360,11 +381,12 @@ class TaskPipeline:
         self.store.set_task(tid, state="building")
         coding = dict(common, acceptance_files=_bullets(acc), submission_path=SUBMISSION,
                       ponytail=bool(self.m.get("ponytail")))
+        writer_head = gitops.head(wt, "HEAD")
         _, author = self.call_slot(tid, "builder", None, builders, wt, render("builder", **coding),
                                    writer["family"])
         authors = {author["family"]}  # every builder/fixer family: no reviewer may share one
         submission = self._take_submission(wt, tdir, 0)
-        gitops.commit_all(wt, "%s(%s): build" % (NAME, tid), EXCLUDE)
+        commit_writer(wt, writer_head, "%s(%s): build" % (NAME, tid))
 
         rounds = rebases = 0
         while True:
@@ -389,12 +411,13 @@ class TaskPipeline:
             rounds += 1
             self.store.set_task(tid, state="fixing", rounds=rounds)
             fix_slots = [author] + [s for s in builders if s != author]
+            writer_head = gitops.head(wt, "HEAD")
             _, author = self.call_slot(tid, "fixer", None, fix_slots, wt,
                                        render("fixer", findings=findings, **coding),
                                        writer["family"])
             authors.add(author["family"])
             submission = self._take_submission(wt, tdir, rounds)
-            gitops.commit_all(wt, "%s(%s): fix %d" % (NAME, tid, rounds), EXCLUDE)
+            commit_writer(wt, writer_head, "%s(%s): fix %d" % (NAME, tid, rounds))
 
     def _review(self, task, lineup, wt, tdir, tag, base, acc_blobs, submission, authors,
                 common) -> Tuple[str, str]:

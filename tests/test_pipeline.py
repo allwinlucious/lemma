@@ -200,6 +200,18 @@ def test_builder_self_commit_and_untracked_files_are_captured(make_manifest, rep
     assert (r.run_dir / "tasks" / "T1" / "submission-0.md").read_text() == "built it\n"
 
 
+def test_builder_self_committed_submission_stays_out_of_history(make_manifest, repo, fake_path,
+                                                                monkeypatch):
+    step = build(commit=True)
+    # Override info/exclude so the fake builder's git add -A includes its submission.
+    step["write"][".gitignore"] = "!.lemma-submission.md\n"
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), step, review("APPROVE")])
+    assert r.execute() == "merged"
+    assert r.show("feature.txt") == "ok"
+    assert gitops.git(repo, "log", "--full-history", "--format=%H", r.run_branch,
+                      "--", ".lemma-submission.md") == ""
+
+
 def test_submission_never_committed(make_manifest, repo, fake_path, monkeypatch):
     fix = {"cli": "codex", "commit": True,
            "write": {"x.txt": "x\n", ".lemma-submission.md": "fixed it\n"}, "stdout": "fixed"}
@@ -705,3 +717,96 @@ def test_user_compose_project_name_kept(make_manifest, repo, fake_path, monkeypa
         "lemma-20261208-defaultname-t1",
     ]
 
+
+def test_lemma_notes_never_committed_and_removed_after_role(make_manifest, repo, fake_path,
+                                                            monkeypatch, tmp_path):
+    """[R2] .lemma-notes.md is excluded from commits and deleted after each edit role finishes, on success or failure."""
+    from lemma.pipeline import EXCLUDE
+    from lemma.scheduler import Scheduler
+
+    assert ".lemma-notes.md" in EXCLUDE
+
+    # Direct commit_all check: even if .lemma-notes.md is on disk, EXCLUDE keeps it out of commits.
+    probe_wt = repo / ".lemma" / "worktrees" / "probe" / "T1"
+    gitops.add_worktree(repo, probe_wt, "lemma/probe--T1", "main")
+    (probe_wt / "kept.txt").write_text("kept\n", encoding="utf-8")
+    (probe_wt / ".lemma-notes.md").write_text("do not commit\n", encoding="utf-8")
+    probe_sha = gitops.commit_all(probe_wt, "probe commit", EXCLUDE)
+    assert gitops.changed_files(repo, "main", probe_sha) == ["kept.txt"]
+    gitops.remove_worktree(repo, probe_wt, delete_branch="lemma/probe--T1")
+
+    # Full run across test_writer, builder (with 429 handoff), fixer, and final test_writer:
+    # .lemma-notes.md survives mid-chain handoff, is removed when each role finishes, and never commits.
+    gpt_a = dict(CODEX, model="gpt-a")
+    gpt_b = dict(CODEX, model="gpt-b")
+    task = {"id": "T1", "title": "first", "depends_on": [], "requirements": ["R1"],
+            "risk": "routine", "brief": "make feature.txt say ok", "test_spec": "spec",
+            "panel": ["requirements_logic"]}
+    lu = {"test_writer": [CLAUDE], "builder": [gpt_a, gpt_b],
+          "reviewers": {"requirements_logic": [AGY_REV]}}
+    manifest = make_manifest(
+        repo=str(repo), run_id="20261209-notes-ok", merge="manual",
+        checks=[{"name": "acc", "cmd": "sh tests/acc.sh"}],
+        tasks=[task], lineup={"T1": lu, "_final": {"test_writer": [gpt_b]}},
+    )
+    scenario = [
+        {"cli": "claude", "write": {"tests/acc.sh": ACC, ".lemma-notes.md": "tw notes\n"},
+         "stdout": "wrote tests"},
+        {"cli": "codex", "exit": 1, "stderr": "429 rate limit exceeded",
+         "write": {"part.txt": "p1\n", ".lemma-notes.md": "builder progress\n"}},
+        {"cli": "codex", "exit": 1, "stderr": "429 rate limit exceeded"},
+        {"cli": "codex", "write": {"feature.txt": "ok\n", ".lemma-submission.md": "built\n",
+                                   ".lemma-notes.md": "builder done\n"}, "stdout": "built"},
+        {"cli": "agy", "stdout": "add docs\nVERDICT: CHANGES\n"},
+        {"cli": "codex", "write": {"docs.txt": "doc\n", ".lemma-submission.md": "fixed\n",
+                                   ".lemma-notes.md": "fixer done\n"}, "stdout": "fixed"},
+        {"cli": "agy", "stdout": "good\nVERDICT: APPROVE\n"},
+        {"cli": "codex", "write": {"tests/test_final_notes.py": "x = 1\n",
+                                   ".lemma-notes.md": "final notes\n"}, "stdout": "integration"},
+    ]
+    env = fake_path(scenario)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    run_dir = tmp_path / "rd-notes-ok"
+    store = StateStore(run_dir)
+    store.init(manifest, "hash")
+    sched = Scheduler(manifest, store, Supervisor(), run_dir, backoff_s=0)
+    assert sched.run() == "complete"
+
+    rows = [json.loads(line) for line in Path(env["LEMMA_FAKE_LOG"]).read_text().splitlines()]
+    codex_rows = [r for r in rows if r["cli"] == "codex"]
+    agy_rows = [r for r in rows if r["cli"] == "agy"]
+
+    # test_writer's .lemma-notes.md was deleted before builder started:
+    assert ".lemma-notes.md" not in codex_rows[0]["cwd_files"]
+    # builder's .lemma-notes.md survived across 429 retry and fallback within builder's chain:
+    assert ".lemma-notes.md" in codex_rows[1]["cwd_files"]
+    assert ".lemma-notes.md" in codex_rows[2]["cwd_files"]
+    # builder's and fixer's .lemma-notes.md were deleted once each role finished:
+    assert ".lemma-notes.md" not in agy_rows[0]["cwd_files"]
+    assert ".lemma-notes.md" not in codex_rows[3]["cwd_files"]
+    assert ".lemma-notes.md" not in agy_rows[1]["cwd_files"]
+    # final test_writer's .lemma-notes.md was deleted once final_gate's role call finished:
+    assert sched.run_wt.exists()
+    assert not (sched.run_wt / ".lemma-notes.md").exists()
+
+    committed = gitops.git(repo, "log", "--all", "--name-only", "--format=").splitlines()
+    assert ".lemma-notes.md" not in committed
+
+    # Failure path: when an edit role's attempt chain exhausts all slots, .lemma-notes.md is still removed.
+    fail_run = Run(
+        make_manifest, repo, fake_path, monkeypatch,
+        [
+            tw(),
+            {"cli": "codex", "exit": 1, "stderr": "429 rate limit exceeded",
+             "write": {".lemma-notes.md": "unfinished notes\n"}},
+            {"cli": "codex", "exit": 1, "stderr": "429 rate limit exceeded"},
+        ],
+        lineup={"builder": [gpt_a]},
+        extra={"run_id": "20261209-notes-fail"},
+    )
+    assert fail_run.execute() == "failed"
+    failed_wt = task_wt(fail_run.m, "T1")
+    assert failed_wt.exists()
+    assert ".lemma-notes.md" in fail_run.log("codex")[1]["cwd_files"]
+    assert not (failed_wt / ".lemma-notes.md").exists()

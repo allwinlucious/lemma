@@ -118,7 +118,44 @@ def _rpc_messages(stdout, deadline):
                 yield json.loads(line)
 
 
+def _codex_sessions():
+    now = time.time()
+    sessions = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "sessions"
+    files = sorted(((path.stat().st_mtime, path) for path in sessions.rglob("*.jsonl")),
+                   key=lambda item: item[0], reverse=True)
+    for modified, path in files:
+        if modified < now - 7 * 86400:
+            break
+        limits = None
+        with path.open(encoding="utf-8") as stream:
+            # Keep the last record without loading the session into memory.
+            for line in stream:
+                record = json.loads(line).get("payload", {}).get("rate_limits")
+                if record is not None:
+                    limits = record
+        if limits is None:
+            continue
+        readings = []
+        for key, window in (("primary", "5h"), ("secondary", "7d")):
+            data = limits.get(key)
+            if data is not None:
+                left = _left_from_usage(data["used_percent"], 100)
+                reset = data["resets_at"]
+                if type(reset) not in (int, float) or not math.isfinite(reset):
+                    raise ValueError("invalid quota reset time")
+                readings.append(_reading(100 if reset < now else left, window, reset))
+        if not readings:
+            raise ValueError("codex session has no quota window")
+        return {"all": min(readings, key=lambda r: r["left"])}
+
+
 def _codex(sup):
+    try:
+        reading = _codex_sessions()
+        if reading:
+            return reading
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
     deadline = time.monotonic() + 30 - GRACE_S
     with sup.piped(["codex", "app-server"], Path.cwd(), goldfish_env("codex")) as proc:
         messages = _rpc_messages(proc.stdout, deadline)

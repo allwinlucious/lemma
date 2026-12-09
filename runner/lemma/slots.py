@@ -58,7 +58,7 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
                        prompt: str, timeout_s: int, excluded_families: Collection[str],
                        backoff_s: float, record: Optional[Callable[[dict], None]] = None,
                        log: Optional[Callable[[str], None]] = None,
-                       before_retry: Optional[Callable[[], None]] = None,
+                       before_retry: Optional[Callable[[dict], str]] = None,
                        skip: Optional[Callable[[dict, str], None]] = None,
                        read_dirs: Sequence[Path] = (), unavailable: Optional[set] = None,
                        log_dir: Optional[Path] = None,
@@ -74,7 +74,8 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
     on_unavailable(key) is called when either exclusion is added.
     record(event) gets the role, persona, from/to slots, reason and available failure logs;
     log(message) gets progress lines;
-    before_retry() runs before every attempt but the first; skip(slot, family) is called for
+    before_retry(failed) runs before every attempt but the first and returns its prompt;
+    failed contains the previous attempt's slot and reason. skip(slot, family) is called for
     every slot passed over because its family is excluded. read_dirs: directories outside cwd
     a read-only role may read (adapter.run). before_launch(slot) can reject each launch.
     SlotsExhausted carries reset times only when all attempted slots were rate-limited.
@@ -132,11 +133,12 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
                 break
             if attempt == 0 and failed is not None and record is not None:
                 record(dict(failed, to=slot))
+            attempt_prompt = prompt
             if tried and before_retry is not None:
-                before_retry()
+                attempt_prompt = before_retry(failed)
             tried = True
             try:
-                res = adapter.run(sup, role, slot, Path(cwd), prompt, timeout_s,
+                res = adapter.run(sup, role, slot, Path(cwd), attempt_prompt, timeout_s,
                                   read_dirs=read_dirs)
             except OSError as e:  # CLI missing or not executable: try the next slot
                 reason, stdout, stderr = "not started", "", str(e)

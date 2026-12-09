@@ -391,3 +391,70 @@ def test_test_writer_behaviour_not_implementation_and_fails_for_right_reason():
     # Existing contract stays: tests only, no submission file, no ponytail appended.
     assert "Do not write a work submission file" in raw
     assert "Keep it small" not in render("test_writer", ponytail=True)
+
+
+WRITER_PROMPT_FIELDS = {
+    "builder": dict(task_brief="B", requirements="R", acceptance_files="A",
+                    submission_path=".lemma-submission.md"),
+    "fixer": dict(task_brief="B", requirements="R", acceptance_files="A", findings="F",
+                  submission_path=".lemma-submission.md"),
+    "test_writer": dict(task_brief="B", test_spec="S", requirements="R"),
+    "integration_test_writer": dict(integration_test_spec="S", requirements="R", tasks="T"),
+}
+
+
+def _notes_block(text: str) -> str:
+    """Return the section or top-level list item that gives the .lemma-notes.md instructions."""
+    for section in re.split(r"(?=^## )", text, flags=re.MULTILINE):
+        if ".lemma-notes.md" not in section:
+            continue
+        lines = section.splitlines()
+        heading = lines[0].strip().lower() if lines and lines[0].startswith("## ") else ""
+        body = "\n".join(lines[1:]) if heading else section
+        if heading == "## what to do":
+            items = re.split(r"(?=^\d+\.\s+)", body, flags=re.MULTILINE)
+        elif heading == "## rules":
+            items = re.split(r"(?=^[-*]\s+)", body, flags=re.MULTILINE)
+        else:
+            items = [section]
+        matched = [item for item in items if ".lemma-notes.md" in item]
+        if matched:
+            return "\n".join(matched).lower()
+    return ""
+
+
+@pytest.mark.parametrize("name", sorted(WRITER_PROMPT_FIELDS))
+def test_writer_prompts_ask_for_lemma_notes(name):
+    """[R2] Edit-role prompts instruct the agent to keep .lemma-notes.md at the worktree root up to date for handoff."""
+    rendered = render(name, **WRITER_PROMPT_FIELDS[name])
+    assert "$" not in rendered, "%s: unexpanded placeholder left after render" % name
+    assert ".lemma-notes.md" in rendered, "%s: must name .lemma-notes.md" % name
+
+    block = _notes_block(rendered)
+    assert block, "%s: missing .lemma-notes.md instruction block" % name
+    assert re.search(r"\broot\b", block), (
+        "%s: must place .lemma-notes.md at the worktree root" % name
+    )
+    assert re.search(r"up to date|updat|current|maintain", block), (
+        "%s: must ask to keep .lemma-notes.md up to date" % name
+    )
+    assert re.search(
+        r"while (?:you |it )?work|while working|as you (?:work|go)|throughout|during|along the way",
+        block,
+    ), "%s: must ask to update .lemma-notes.md while working" % name
+    assert re.search(r"\bdone\b|complet|finish", block), (
+        "%s: .lemma-notes.md must record what is done" % name
+    )
+    assert re.search(r"\bnext\b|remain|left to do|todo", block), (
+        "%s: .lemma-notes.md must record what is next" % name
+    )
+    assert re.search(r"\bdecision", block), (
+        "%s: .lemma-notes.md must record any decision made" % name
+    )
+    assert re.search(
+        r"take over|pick up|continue|hand[ -]?off|another agent|next agent|resume",
+        block,
+    ), "%s: must explain that another agent can take over" % name
+    assert ".lemma-notes.md" not in render(
+        "reviewer_blind", diff_path="diff.patch", persona=persona_text("robustness_blind")
+    )

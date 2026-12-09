@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 
 from . import NAME, gitops
 from .manifest import task_order
-from .pipeline import (EXCLUDE, FINAL, SUBMISSION, SlotsExhausted, TaskPipeline, _bullets,
+from .pipeline import (FINAL, SUBMISSION, SlotsExhausted, TaskPipeline, _bullets, commit_writer,
                        paths)
 from .prompts import render
 
@@ -128,7 +128,8 @@ class Scheduler:
         try:
             # A retry must not treat a previous writer's rejected files as reviewed code.
             final = self.store.load()["final"]
-            before = final["base_sha"] if "base_sha" in final else gitops.head(self.run_wt, "HEAD")
+            writer_head = gitops.head(self.run_wt, "HEAD")
+            before = final.get("base_sha", writer_head)
             if not isinstance(before, str) or not _OBJECT_ID.fullmatch(before):
                 raise gitops.GitError("invalid final gate base_sha: %r" % before)
             self._set_final(state="running", base_sha=before)
@@ -136,7 +137,7 @@ class Scheduler:
                                 self.run_wt, prompt, self.m["lead"]["family"])
             if (self.run_wt / SUBMISSION).exists():
                 (self.run_wt / SUBMISSION).unlink()
-            gitops.commit_all(self.run_wt, "%s(final): integration tests" % NAME, EXCLUDE)
+            commit_writer(self.run_wt, writer_head, "%s(final): integration tests" % NAME)
             changes = _name_status(gitops.git(self.run_wt, "diff", "--no-renames", "--name-status",
                                               "-z", "%s..HEAD" % before))
         except (gitops.GitError, SlotsExhausted) as e:
