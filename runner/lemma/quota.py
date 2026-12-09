@@ -14,6 +14,7 @@ from lemma.proc import GRACE_S, Supervisor
 
 CLAUDE_PROBE_MODEL = "haiku"
 CREDIT_DENIAL = "requires usage credits"
+_PROBE_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError)
 
 
 def group_for(cli: str, model_id: str) -> str:
@@ -149,13 +150,7 @@ def _codex_sessions():
         return {"all": min(readings, key=lambda r: r["left"])}
 
 
-def _codex(sup):
-    try:
-        reading = _codex_sessions()
-        if reading:
-            return reading
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        pass
+def _codex_app_server(sup):
     deadline = time.monotonic() + 30 - GRACE_S
     with sup.piped(["codex", "app-server"], Path.cwd(), goldfish_env("codex")) as proc:
         messages = _rpc_messages(proc.stdout, deadline)
@@ -190,6 +185,19 @@ def _codex(sup):
     return {"all": min(readings, key=lambda r: r["left"])}
 
 
+def _codex(sup):
+    try:
+        return _codex_app_server(sup)
+    except _PROBE_ERRORS:
+        try:
+            reading = _codex_sessions()
+            if reading:
+                return reading
+        except _PROBE_ERRORS:
+            pass
+        raise  # Keep the live probe error if the session fallback is unusable.
+
+
 def read_quota(sup: Supervisor, clis) -> dict:
     probes = {"agy": _agy, "claude": _claude, "codex": _codex}
     out = {}
@@ -197,7 +205,7 @@ def read_quota(sup: Supervisor, clis) -> dict:
         probe = probes.get(cli)
         try:
             out[cli] = probe(sup) if probe else {}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        except _PROBE_ERRORS as error:
             out[cli] = {"error": str(error)}
     return out
 

@@ -165,11 +165,26 @@ def _write_codex_session(path, lines, mtime=None):
     return path
 
 
+def test_codex_prefers_app_server_over_session_files(quota, fake_quota_clis, monkeypatch, tmp_path):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    reset = int(time.time()) + 3600
+    _write_codex_session(tmp_path / "sessions" / "rollout.jsonl",
+                         [_codex_rate_limits_event(30, reset, 0, reset + 86400)])
+    calls = fake_quota_clis(codex_limits={
+        "primary": {"usedPercent": 89, "windowDurationMins": 300, "resetsAt": reset},
+    })
+
+    assert quota.read_quota(Supervisor(), ["codex"]) == {
+        "codex": {"all": {"left": 11, "window": "5h", "resets_at": reset}},
+    }
+    assert calls.read_text().splitlines() == ["codex"]
+
+
 def test_codex_reads_newest_session_rate_limits(quota, fake_quota_clis, monkeypatch, tmp_path):
-    """[R3] Read the newest rate_limits record from ~/.codex/sessions without calling app-server."""
+    """[R3] Read the newest session rate_limits record when app-server has no window."""
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    calls = fake_quota_clis()
+    calls = fake_quota_clis(codex_limits={})
 
     now = int(time.time())
     reset_5h = now + 3600
@@ -202,7 +217,7 @@ def test_codex_reads_newest_session_rate_limits(quota, fake_quota_clis, monkeypa
 
     readings = quota.read_quota(Supervisor(), ["codex"])
     assert readings == {"codex": {"all": {"left": 58, "window": "5h", "resets_at": reset_5h}}}
-    assert not calls.exists()
+    assert calls.read_text().splitlines() == ["codex"]
 
 
 @pytest.mark.parametrize("case", ["primary_expired", "secondary_expired", "both_expired"])
@@ -210,7 +225,7 @@ def test_codex_expired_window_counts_as_full(quota, fake_quota_clis, monkeypatch
     """[R3] A window whose resets_at is in the past counts as 100 left."""
     codex_home = tmp_path / "codex-home"
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
-    calls = fake_quota_clis()
+    calls = fake_quota_clis(codex_limits={})
 
     now = int(time.time())
     past_reset = now - 3600
@@ -231,7 +246,7 @@ def test_codex_expired_window_counts_as_full(quota, fake_quota_clis, monkeypatch
     )
 
     readings = quota.read_quota(Supervisor(), ["codex"])
-    assert not calls.exists()
+    assert calls.read_text().splitlines() == ["codex"]
     reading = readings["codex"]["all"]
     if case == "primary_expired":
         assert reading == {"left": 65, "window": "7d", "resets_at": future_7d}
@@ -254,7 +269,7 @@ def test_codex_reports_window_with_least_left(
     """[R3] Keep {'codex': {'all': {'left', 'window', 'resets_at'}}} and report the window with least left."""
     codex_home = tmp_path / "codex-home"
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
-    calls = fake_quota_clis()
+    calls = fake_quota_clis(codex_limits={})
 
     now = int(time.time())
     resets = {"5h": now + 3600, "7d": now + 5 * 86400}
@@ -274,7 +289,7 @@ def test_codex_reports_window_with_least_left(
             },
         },
     }
-    assert not calls.exists()
+    assert calls.read_text().splitlines() == ["codex"]
 
 
 @pytest.mark.parametrize("scenario", [
@@ -283,10 +298,10 @@ def test_codex_reports_window_with_least_left(
     "malformed_jsonl",
     "invalid_rate_limits",
 ])
-def test_codex_falls_back_to_app_server_without_sessions(
+def test_codex_uses_app_server_without_usable_sessions(
     quota, fake_quota_clis, monkeypatch, tmp_path, scenario,
 ):
-    """[R3] Fall back to codex app-server when no usable session record exists or parsing fails."""
+    """[R3] No usable session record is needed for an app-server reading."""
     codex_home = tmp_path / "codex-home"
     codex_home.mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
@@ -337,18 +352,15 @@ def test_codex_falls_back_to_app_server_without_sessions(
     assert calls.read_text().splitlines() == ["codex"]
 
 
-@pytest.mark.parametrize("age_seconds,expected_left,used_app_server", [
-    (7 * 86400 + 3600, 37, True),
-    (7 * 86400 - 3600, 88, False),
-])
+@pytest.mark.parametrize("age_seconds", [7 * 86400 + 3600, 7 * 86400 - 3600])
 def test_codex_ignores_session_files_older_than_7_days(
-    quota, fake_quota_clis, monkeypatch, tmp_path, age_seconds, expected_left, used_app_server,
+    quota, fake_quota_clis, monkeypatch, tmp_path, age_seconds,
 ):
     """[R3] Consider only session files modified in the last 7 days."""
     codex_home = tmp_path / "codex-home"
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
-    calls = fake_quota_clis(codex_weekly_used=63)
+    calls = fake_quota_clis(codex_limits={})
 
     now = int(time.time())
     reset_5h = now + 3600
@@ -360,12 +372,11 @@ def test_codex_ignores_session_files_older_than_7_days(
     )
 
     readings = quota.read_quota(Supervisor(), ["codex"])
-    if used_app_server:
-        assert readings == {"codex": {"all": {"left": 37, "window": "7d", "resets_at": 1797069600}}}
-        assert calls.read_text().splitlines() == ["codex"]
+    if age_seconds > 7 * 86400:
+        assert readings == {"codex": {"error": "codex returned no 5h or 7d quota window"}}
     else:
-        assert readings == {"codex": {"all": {"left": expected_left, "window": "5h", "resets_at": reset_5h}}}
-        assert not calls.exists()
+        assert readings == {"codex": {"all": {"left": 88, "window": "5h", "resets_at": reset_5h}}}
+    assert calls.read_text().splitlines() == ["codex"]
 
 
 def test_codex_home_env_respected(quota, fake_quota_clis, monkeypatch, tmp_path):
@@ -374,7 +385,7 @@ def test_codex_home_env_respected(quota, fake_quota_clis, monkeypatch, tmp_path)
     custom = tmp_path / "custom-codex"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("CODEX_HOME", str(custom))
-    calls = fake_quota_clis()
+    calls = fake_quota_clis(codex_limits={})
 
     now = int(time.time())
     reset_5h = now + 3600
@@ -394,10 +405,10 @@ def test_codex_home_env_respected(quota, fake_quota_clis, monkeypatch, tmp_path)
     assert quota.read_quota(Supervisor(), ["codex"]) == {
         "codex": {"all": {"left": 72, "window": "5h", "resets_at": reset_5h}},
     }
-    assert not calls.exists()
+    assert calls.read_text().splitlines() == ["codex"]
 
     monkeypatch.delenv("CODEX_HOME")
     assert quota.read_quota(Supervisor(), ["codex"]) == {
         "codex": {"all": {"left": 20, "window": "5h", "resets_at": reset_5h}},
     }
-    assert not calls.exists()
+    assert calls.read_text().splitlines() == ["codex", "codex"]
