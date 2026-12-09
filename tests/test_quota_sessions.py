@@ -34,11 +34,16 @@ def test_session_read_stops_before_older_corrupt_file(tmp_path, monkeypatch):
     b'{"payload": {"rate_limits": {"primary": {"used_percent": 20, '
     b'"resets_at": NaN}}}}\n',
 ])
-def test_unusable_session_falls_back(tmp_path, monkeypatch, fake_quota_clis, record):
+@pytest.mark.parametrize("limits,expected", [
+    (None, {"all": {"left": 37, "window": "7d", "resets_at": 1797069600}}),
+    ({}, {"error": "codex returned no 5h or 7d quota window"}),
+])
+def test_unusable_session_preserves_app_server_result(tmp_path, monkeypatch, fake_quota_clis,
+                                                      record, limits, expected):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     sessions = tmp_path / "sessions"
     sessions.mkdir()
     (sessions / "rollout.jsonl").write_bytes(record)
-    calls = fake_quota_clis()
-    assert quota.read_quota(Supervisor(), ["codex"])["codex"]["all"]["left"] == 37
+    calls = fake_quota_clis(codex_limits=limits)
+    assert quota.read_quota(Supervisor(), ["codex"])["codex"] == expected
     assert calls.read_text().splitlines() == ["codex"]

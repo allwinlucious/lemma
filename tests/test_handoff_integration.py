@@ -39,6 +39,7 @@ def test_final_writer_fallback_after_session_quota_changes(
     clock = Mock(wraps=time)
     clock.time.return_value = now
     monkeypatch.setattr(quota, "time", clock)
+    monkeypatch.setattr(quota, "_codex_app_server", Mock(side_effect=TimeoutError))
 
     # The five-hour limit already reset. Weekly usage crosses the stop mid-task.
     def record(weekly_used):
@@ -94,7 +95,7 @@ def test_builder_progress_notes_stay_out_of_self_commit_history(
     assert git(repo, "log", "--full-history", "--format=%H", RUN_BRANCH, "--", NOTES) == ""
 
 
-def test_quota_command_uses_app_server_after_unreadable_session(
+def test_quota_command_uses_app_server_with_unreadable_session(
         tmp_path, monkeypatch, fake_quota_clis, capsys):
     """R3: a truncated session still yields a Codex reading through the quota command."""
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))

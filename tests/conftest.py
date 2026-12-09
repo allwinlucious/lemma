@@ -111,14 +111,14 @@ def fake_quota_clis(tmp_path, monkeypatch):
 
     def configure(*, agy_stdout=json.dumps({"result": {"response": usage}}),
                   claude_stdout='{"type":"result","result":"ok"}\n', claude_exit=0,
-                  claude_stderr="", codex_weekly_used=63):
+                  claude_stderr="", codex_weekly_used=63, codex_limits=None):
         install("agy", ["usage", "--json"], f"print({agy_stdout!r})\n")
         claude_args = ["-p", "reply ok", "--model", "haiku", "--output-format", "stream-json",
                        "--verbose", "--setting-sources", "", "--strict-mcp-config", "--tools", ""]
         install("claude", claude_args,
                 f"sys.stdout.write({claude_stdout!r})\nsys.stderr.write({claude_stderr!r})\n"
                 f"sys.exit({claude_exit})\n")
-        rate_limits = {
+        rate_limits = codex_limits if codex_limits is not None else {
             "primary": {"usedPercent": 26, "windowDurationMins": 300, "resetsAt": 1796685600},
             "secondary": {"usedPercent": codex_weekly_used, "windowDurationMins": 10080,
                           "resetsAt": 1797069600},
