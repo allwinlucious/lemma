@@ -4,7 +4,7 @@ import re
 from typing import Dict, Optional
 
 _VERDICT = re.compile(r"(?P<em>\*{1,3}|_{1,3}|)VERDICT: (?P<decision>APPROVE|CHANGES)(?P=em)")
-_EARLIER_VERDICT = re.compile(r"\bverdict\b\W*(approve|changes)\b", re.IGNORECASE)
+_EARLIER_VERDICT = re.compile(r"(?:\b|_)verdict[\W_]+(approve|changes)(?=\b|_)", re.IGNORECASE)
 _QUOTES = ">`'\"“”‘’"
 _WRAPPERS = _QUOTES + "*_ \t"
 

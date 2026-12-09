@@ -26,6 +26,7 @@ def test_two_different_verdicts_unparseable():
 
 def test_earlier_conflicting_verdict_in_formatted_line():
     for line in ("- VERDICT: CHANGES", "VERDICT: CHANGES ✅", "VERDICT:  CHANGES",
+                 "VERDICT: _CHANGES_", "- _VERDICT: CHANGES_", "__VERDICT: CHANGES__",
                  "## Verdict: changes!", "«VERDICT: CHANGES»", "verdict: approve; verdict: changes"):
         assert parse_verdict(line + "\nVERDICT: APPROVE") is None, line
 

@@ -208,9 +208,11 @@ def test_final_gate_normalizes_test_paths():
     from lemma.scheduler import _test_path
     assert _test_path("./tests/fixtures/data.bin")
     assert _test_path("tests/./a.py")
-    assert _test_path("test")
+    assert _test_path("test/helper.py")
     assert _test_path("src/app.spec.ts")
     assert _test_path("pkg/test_x.py")
+    assert not _test_path("test")
+    assert not _test_path("tests")
     assert not _test_path("Tests/app.py")
     assert not _test_path("TEST/helper.py")
     assert not _test_path("teſts/app.py")
