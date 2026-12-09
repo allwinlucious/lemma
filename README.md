@@ -10,7 +10,7 @@ Status: local mode works now. Remote mode (push, pull requests, CI as the gate) 
 
 - Python 3.9 or newer (standard library only).
 - git.
-- Supported model CLIs are Claude Code, Codex, Antigravity (agy), and Cursor (`cursor-agent`). Lemma runs Cursor reviewers in Ask mode (read-only) and Cursor writers (test writer, builder, fixer) with `--sandbox enabled`, which blocks the network and writes to your home folder; Lemma never passes `--force`. Known limits: Cursor's sandbox still allows writes under the system temp folders (even in Ask mode) and reads elsewhere on disk, looser than Lemma's Claude and Codex setups, so keep it in `last_resort_clis`. List Cursor in `last_resort_clis` to place its eligible models after models from other eligible CLIs.
+- Supported model CLIs are Claude Code, Codex, Antigravity (agy), and Cursor (`cursor-agent`). Lemma runs Cursor reviewers in Ask mode (read-only) and Cursor writers (test writer, builder, fixer) with `--sandbox enabled`, which blocks the network and writes to your home folder; Lemma never passes `--force`. Known limits: Cursor's sandbox still allows writes under the system temp folders (even in Ask mode) and reads elsewhere on disk, looser than Lemma's Claude and Codex setups.
 - At least two supported model CLIs, each signed in. Two families are enough for full independence, if both can do editing work. Antigravity (agy) 1.5.25 cannot keep edits inside the worktree, so Lemma uses it only for read-only roles (reviewers, lead questions). A Claude Code + agy setup therefore runs degraded: one family writes both tests and code, and reviewers still come from the other family.
 
 ## Install
@@ -46,10 +46,10 @@ Writers (including builder/fixer fallbacks and the final test writer) also reser
 
 Reviewer and blind-reviewer efforts, including fallbacks and the step above the builder, are capped by `limits.max_reviewer_effort` (default `"high"`). Valid caps are `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. Reviewer pins can request an effort with a suffix such as `model-xhigh`; pins and risk-effort overrides above the cap are lowered with a lineup note. Models offering only efforts above the cap cannot review. Configure these settings in `.lemma/config.json` or your user config (`$XDG_CONFIG_HOME/lemma/config.json`, default `~/.config/lemma/config.json`); repo values override user values.
 
-For each slot, `last_resort_clis` moves eligible models from the listed CLIs behind other eligible models, even if a listed model is pinned. To use Cursor as a last resort, put this in `.lemma/config.json`:
+For each slot, `last_resort_clis` moves eligible models from the listed CLIs behind other eligible models, even if a listed model is pinned. For example, to try every other CLI before a given one, list it in `.lemma/config.json` or your user config:
 
 ```json
-{"last_resort_clis": ["cursor"]}
+{"last_resort_clis": ["<cli>"]}
 ```
 
 The lineup is fixed at approval. Fallbacks only move to models that keep family independence.

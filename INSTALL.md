@@ -41,16 +41,9 @@ Install `cursor-agent` on your PATH and sign in. Lemma runs Cursor reviewers in 
 mode (read-only). Cursor edit roles (test writer, builder and fixer) use
 `--sandbox enabled`, which blocks network access and writes to your home folder; Lemma never passes `--force`.
 Known limits: Cursor's sandbox still allows writes under the system temp folders, even in
-Ask mode, and reads elsewhere on disk. That is looser than Lemma's Claude and Codex setups,
-so keep Cursor in `last_resort_clis`.
+Ask mode, and reads elsewhere on disk. That is looser than Lemma's Claude and Codex setups.
 
 Grok models offered by Cursor belong to the `grok` family for independence checks.
-
-To try eligible models from other CLIs before Cursor, set `last_resort_clis` in your repository's `.lemma/config.json`:
-
-```json
-{"last_resort_clis": ["cursor"]}
-```
 
 ## Manual
 

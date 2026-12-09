@@ -142,11 +142,10 @@ def test_docs_describe_cursor_sandboxed_edits_and_last_resort():
         # \b keeps GROK_BUILD_API_KEY from counting as a mention of the family.
         assert any(re.search(r"\bgrok\b", b) and "famil" in b
                    for b in _blocks(text)), f"{doc} should describe the grok family"
-        examples = re.findall(r'"last_resort_clis"\s*:\s*(\[[^\]]*\])', text)
-        assert examples, f"{doc} should show a last_resort_clis config example"
-        for example in examples:
-            names = json.loads(example)
-            assert names and set(names) <= set(CLIS), f"{doc} has an invalid example: {example}"
+        # Which CLI is a last resort is the user's local choice, not a public default.
+        assert not re.search(r'"last_resort_clis"\s*:\s*\[\s*"cursor"', text), (
+            f"{doc} should not recommend Cursor as the last resort")
+    assert '"last_resort_clis"' in _read("README.md"), "README.md should document last_resort_clis"
 
 
 def test_notice_credits_review_sources():
