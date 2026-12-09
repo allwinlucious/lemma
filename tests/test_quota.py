@@ -1,5 +1,7 @@
 import json
+import os
 import subprocess
+import time
 
 import pytest
 
@@ -124,3 +126,278 @@ def test_claude_probe_requires_credits_marks_unusable(quota, fake_quota_clis):
     notes = [note.lower() for note in result["notes"]]
     assert any(("haiku" in note or "claude" in note) and ("credit" in note or "unusable" in note)
                for note in notes)
+
+
+def _codex_rate_limits_event(primary_used, primary_reset, secondary_used, secondary_reset):
+    return {
+        "timestamp": "2026-12-09T01:00:00.000Z",
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {"total_token_usage": {"total_tokens": 1000}},
+            "rate_limits": {
+                "limit_id": "codex",
+                "limit_name": None,
+                "primary": {
+                    "used_percent": float(primary_used),
+                    "window_minutes": 300,
+                    "resets_at": primary_reset,
+                },
+                "secondary": {
+                    "used_percent": float(secondary_used),
+                    "window_minutes": 10080,
+                    "resets_at": secondary_reset,
+                },
+            },
+        },
+    }
+
+
+def _write_codex_session(path, lines, mtime=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = "".join(
+        line if isinstance(line, str) else json.dumps(line) + "\n"
+        for line in lines
+    )
+    path.write_text(text, encoding="utf-8")
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+def test_codex_reads_newest_session_rate_limits(quota, fake_quota_clis, monkeypatch, tmp_path):
+    """[R3] Read the newest rate_limits record from ~/.codex/sessions without calling app-server."""
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    calls = fake_quota_clis()
+
+    now = int(time.time())
+    reset_5h = now + 3600
+    reset_7d = now + 5 * 86400
+    sessions = tmp_path / ".codex" / "sessions"
+    meta = {"timestamp": "2026-12-09T00:00:00.000Z", "type": "session_meta", "payload": {}}
+    done = {"timestamp": "2026-12-09T01:05:00.000Z", "type": "event_msg",
+            "payload": {"type": "task_complete"}}
+
+    _write_codex_session(
+        sessions / "2026" / "12" / "08" / "rollout-older.jsonl",
+        [meta, _codex_rate_limits_event(80, reset_5h, 10, reset_7d), done],
+        mtime=now - 3600,
+    )
+    _write_codex_session(
+        sessions / "2026" / "12" / "09" / "rollout-newer.jsonl",
+        [
+            meta,
+            _codex_rate_limits_event(15, reset_5h, 10, reset_7d),
+            _codex_rate_limits_event(42, reset_5h, 10, reset_7d),
+            done,
+        ],
+        mtime=now - 120,
+    )
+    _write_codex_session(
+        sessions / "2026" / "12" / "09" / "rollout-started.jsonl",
+        [meta],
+        mtime=now - 10,
+    )
+
+    readings = quota.read_quota(Supervisor(), ["codex"])
+    assert readings == {"codex": {"all": {"left": 58, "window": "5h", "resets_at": reset_5h}}}
+    assert not calls.exists()
+
+
+@pytest.mark.parametrize("case", ["primary_expired", "secondary_expired", "both_expired"])
+def test_codex_expired_window_counts_as_full(quota, fake_quota_clis, monkeypatch, tmp_path, case):
+    """[R3] A window whose resets_at is in the past counts as 100 left."""
+    codex_home = tmp_path / "codex-home"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    calls = fake_quota_clis()
+
+    now = int(time.time())
+    past_reset = now - 3600
+    future_5h = now + 3600
+    future_7d = now + 5 * 86400
+
+    if case == "primary_expired":
+        event = _codex_rate_limits_event(90, past_reset, 35, future_7d)
+    elif case == "secondary_expired":
+        event = _codex_rate_limits_event(25, future_5h, 95, past_reset)
+    else:
+        event = _codex_rate_limits_event(85, past_reset, 60, past_reset - 600)
+
+    _write_codex_session(
+        codex_home / "sessions" / "2026" / "12" / "09" / "rollout.jsonl",
+        [event],
+        mtime=now - 60,
+    )
+
+    readings = quota.read_quota(Supervisor(), ["codex"])
+    assert not calls.exists()
+    reading = readings["codex"]["all"]
+    if case == "primary_expired":
+        assert reading == {"left": 65, "window": "7d", "resets_at": future_7d}
+    elif case == "secondary_expired":
+        assert reading == {"left": 75, "window": "5h", "resets_at": future_5h}
+    else:
+        assert set(reading) == {"left", "window", "resets_at"}
+        assert reading["left"] == 100
+        assert reading["window"] in ("5h", "7d")
+
+
+@pytest.mark.parametrize("primary_used,secondary_used,expected_left,expected_window", [
+    (68, 20, 32, "5h"),
+    (15, 72, 28, "7d"),
+])
+def test_codex_reports_window_with_least_left(
+    quota, fake_quota_clis, monkeypatch, tmp_path,
+    primary_used, secondary_used, expected_left, expected_window,
+):
+    """[R3] Keep {'codex': {'all': {'left', 'window', 'resets_at'}}} and report the window with least left."""
+    codex_home = tmp_path / "codex-home"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    calls = fake_quota_clis()
+
+    now = int(time.time())
+    resets = {"5h": now + 3600, "7d": now + 5 * 86400}
+    _write_codex_session(
+        codex_home / "sessions" / "2026" / "12" / "09" / "rollout.jsonl",
+        [_codex_rate_limits_event(primary_used, resets["5h"], secondary_used, resets["7d"])],
+        mtime=now - 30,
+    )
+
+    readings = quota.read_quota(Supervisor(), ["codex"])
+    assert readings == {
+        "codex": {
+            "all": {
+                "left": expected_left,
+                "window": expected_window,
+                "resets_at": resets[expected_window],
+            },
+        },
+    }
+    assert not calls.exists()
+
+
+@pytest.mark.parametrize("scenario", [
+    "missing_sessions_dir",
+    "no_rate_limits_record",
+    "malformed_jsonl",
+    "invalid_rate_limits",
+])
+def test_codex_falls_back_to_app_server_without_sessions(
+    quota, fake_quota_clis, monkeypatch, tmp_path, scenario,
+):
+    """[R3] Fall back to codex app-server when no usable session record exists or parsing fails."""
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    calls = fake_quota_clis(codex_weekly_used=63)
+
+    now = int(time.time())
+    session_file = codex_home / "sessions" / "2026" / "12" / "09" / "rollout.jsonl"
+    if scenario == "no_rate_limits_record":
+        _write_codex_session(
+            session_file,
+            [
+                {"type": "session_meta", "payload": {}},
+                {"type": "event_msg", "payload": {"type": "token_count", "rate_limits": None}},
+                {"type": "event_msg", "payload": {"type": "task_complete"}},
+            ],
+            mtime=now - 30,
+        )
+    elif scenario == "malformed_jsonl":
+        _write_codex_session(session_file, ["{not valid json\n"], mtime=now - 30)
+    elif scenario == "invalid_rate_limits":
+        _write_codex_session(
+            session_file,
+            [{
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "rate_limits": {
+                        "limit_id": "codex",
+                        "primary": {
+                            "used_percent": "bad",
+                            "window_minutes": 300,
+                            "resets_at": now + 3600,
+                        },
+                        "secondary": {
+                            "used_percent": -5,
+                            "window_minutes": 10080,
+                            "resets_at": now + 86400,
+                        },
+                    },
+                },
+            }],
+            mtime=now - 30,
+        )
+
+    readings = quota.read_quota(Supervisor(), ["codex"])
+    assert readings == {"codex": {"all": {"left": 37, "window": "7d", "resets_at": 1797069600}}}
+    assert calls.read_text().splitlines() == ["codex"]
+
+
+@pytest.mark.parametrize("age_seconds,expected_left,used_app_server", [
+    (7 * 86400 + 3600, 37, True),
+    (7 * 86400 - 3600, 88, False),
+])
+def test_codex_ignores_session_files_older_than_7_days(
+    quota, fake_quota_clis, monkeypatch, tmp_path, age_seconds, expected_left, used_app_server,
+):
+    """[R3] Consider only session files modified in the last 7 days."""
+    codex_home = tmp_path / "codex-home"
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    calls = fake_quota_clis(codex_weekly_used=63)
+
+    now = int(time.time())
+    reset_5h = now + 3600
+    reset_7d = now + 5 * 86400
+    _write_codex_session(
+        codex_home / "sessions" / "2026" / "12" / "01" / "rollout.jsonl",
+        [_codex_rate_limits_event(12, reset_5h, 5, reset_7d)],
+        mtime=now - age_seconds,
+    )
+
+    readings = quota.read_quota(Supervisor(), ["codex"])
+    if used_app_server:
+        assert readings == {"codex": {"all": {"left": 37, "window": "7d", "resets_at": 1797069600}}}
+        assert calls.read_text().splitlines() == ["codex"]
+    else:
+        assert readings == {"codex": {"all": {"left": expected_left, "window": "5h", "resets_at": reset_5h}}}
+        assert not calls.exists()
+
+
+def test_codex_home_env_respected(quota, fake_quota_clis, monkeypatch, tmp_path):
+    """[R3] Read session files from $CODEX_HOME/sessions, defaulting to ~/.codex/sessions."""
+    home = tmp_path / "home"
+    custom = tmp_path / "custom-codex"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(custom))
+    calls = fake_quota_clis()
+
+    now = int(time.time())
+    reset_5h = now + 3600
+    reset_7d = now + 5 * 86400
+
+    _write_codex_session(
+        home / ".codex" / "sessions" / "2026" / "12" / "09" / "default.jsonl",
+        [_codex_rate_limits_event(80, reset_5h, 10, reset_7d)],
+        mtime=now - 10,
+    )
+    _write_codex_session(
+        custom / "sessions" / "2026" / "12" / "09" / "custom.jsonl",
+        [_codex_rate_limits_event(28, reset_5h, 10, reset_7d)],
+        mtime=now - 60,
+    )
+
+    assert quota.read_quota(Supervisor(), ["codex"]) == {
+        "codex": {"all": {"left": 72, "window": "5h", "resets_at": reset_5h}},
+    }
+    assert not calls.exists()
+
+    monkeypatch.delenv("CODEX_HOME")
+    assert quota.read_quota(Supervisor(), ["codex"]) == {
+        "codex": {"all": {"left": 20, "window": "5h", "resets_at": reset_5h}},
+    }
+    assert not calls.exists()
