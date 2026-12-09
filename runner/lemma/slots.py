@@ -124,8 +124,11 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
                 reason = None
                 break
             if before_launch is not None and not before_launch(slot):
-                reason = RunStatus.UNAVAILABLE.value
-                failed = {"role": role, "persona": persona, "from": slot, "reason": reason}
+                if attempt == 0:
+                    reason = None
+                    if failed is None:
+                        failed = {"role": role, "persona": persona, "from": slot,
+                                  "reason": RunStatus.UNAVAILABLE.value}
                 break
             if attempt == 0 and failed is not None and record is not None:
                 record(dict(failed, to=slot))

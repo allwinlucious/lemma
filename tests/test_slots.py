@@ -4,8 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from lemma.pipeline import TaskPipeline
+from lemma import gitops
+from lemma.pipeline import TaskPipeline, task_wt
 from lemma.proc import Supervisor
+from lemma.resume import reconcile
+from lemma.slots import SlotsExhausted
 from lemma.state import StateStore
 
 
@@ -23,7 +26,7 @@ class FakeClock:
 
 
 @pytest.fixture
-def slot_run(make_manifest, repo, fake_path, monkeypatch, tmp_path):
+def slot_pipeline(make_manifest, repo, fake_path, monkeypatch, tmp_path):
     def start(steps, run_id, *, clock=None, sleep=None, limits=None, sup=None):
         env = fake_path(steps)
         monkeypatch.setenv("PATH", env["PATH"])
@@ -45,12 +48,20 @@ def slot_run(make_manifest, repo, fake_path, monkeypatch, tmp_path):
         if sleep is not None:
             kwargs["sleep"] = sleep
         pipeline = TaskPipeline(manifest, store, supervisor, run_dir, **kwargs)
+        return pipeline, Path(env["LEMMA_FAKE_LOG"])
+    return start
+
+
+@pytest.fixture
+def slot_run(slot_pipeline, repo):
+    def start(*args, **kwargs):
+        pipeline, log = slot_pipeline(*args, **kwargs)
 
         def call(task, slots, role="reviewer", persona="tests_ci", excluded=()):
             _, slot = pipeline.call_slot(task, role, persona, slots, repo, "review", excluded)
             return slot
 
-        return call, Path(env["LEMMA_FAKE_LOG"]), store
+        return call, log, pipeline.store
     return start
 
 
@@ -215,7 +226,7 @@ def test_family_mismatch_skipped(slot_run):
     assert not exhaust_log.exists()
 
 
-def test_all_rate_limited_with_reset_waits_then_retries_once(slot_run):
+def test_all_rate_limited_with_reset_waits_then_retries_once(slot_run, slot_pipeline, repo):
     """R3: When all remaining slots fail with RATE_LIMITED and at least one gives a reset time, wait until earliest reset + 60s and retry once from the top (interruptibly)."""
     from lemma.slots import SlotsExhausted
 
@@ -263,15 +274,99 @@ def test_all_rate_limited_with_reset_waits_then_retries_once(slot_run):
         if seconds > 0:
             sup.kill_all()
 
-    call3, log3, _ = slot_run(
+    pipe, log3 = slot_pipeline(
         [{"cli": "codex", "exit": 1,
           "stderr": "ERROR: You've hit your usage limit. Try again at 2:45 PM."},
-         {"cli": "codex", "stdout": "must not run"}],
+         {"cli": "codex", "stdout": "ok after resume"}],
         "interrupt-wait", clock=clock3.now, sleep=stop_during_sleep, sup=sup,
     )
     with pytest.raises((RuntimeError, SystemExit)):
-        call3("T1", [codex])
+        pipe.call_slot("T1", "reviewer", "tests_ci", [codex], repo, "review", ())
     assert [json.loads(line)["cli"] for line in log3.read_text().splitlines()] == ["codex"]
+    store = StateStore(pipe.run_dir)
+    state = store.load()
+    assert state["tasks"]["T1"]["quota_wait_s"] == 46 * 60
+    assert state["unavailable"] == []
+
+    clock3.current = datetime(2026, 12, 9, 14, 46)
+    reconcile(pipe.m, store)
+    resumed = TaskPipeline(pipe.m, store, Supervisor(), pipe.run_dir,
+                           clock=clock3.now, sleep=clock3.sleep)
+    assert resumed.call_slot("T1", "reviewer", "tests_ci", [codex], repo, "review", ())[1] == codex
+    assert store.load()["tasks"]["T1"]["quota_wait_s"] == 46 * 60
+
+
+@pytest.mark.parametrize("task_id", ["T1", "_final"])
+def test_quota_wait_retries_edit_in_clean_worktree(slot_pipeline, repo, task_id):
+    clock = FakeClock(datetime(2026, 12, 9, 14))
+    ok = {"cli": "codex", "stdout": "ok"}
+    pipe, log = slot_pipeline([
+        {"cli": "codex", "exit": 1, "stderr": "429 quota exceeded. Try again at 2:45 PM.",
+         "delete": ["a.txt"], "write": {"partial": "unfinished"}},
+        ok, ok,
+    ], "wait-edit", clock=clock.now, sleep=clock.sleep)
+    wt = pipe.run_wt if task_id == "_final" else task_wt(pipe.m, task_id)
+    gitops.add_worktree(repo, wt, "edit", "HEAD")
+    slot = pipe.m["lineup"]["T1"]["builder"][0]
+    state = pipe.store.load()
+    state["unavailable"] = [["claude", "opus"]]
+    pipe.store.save(state)
+
+    args = (task_id, "test_writer", None, [slot], wt, "write tests", ())
+    assert pipe.call_slot(*args)[1] == slot
+    first, retry = [json.loads(row) for row in log.read_text().splitlines()]
+    assert retry["cwd_files"] == first["cwd_files"]
+    assert "a.txt" in retry["cwd_files"] and "partial" not in retry["cwd_files"]
+    assert sum(clock.sleeps) == 46 * 60
+    assert pipe.store.load()["unavailable"] == [["claude", "opus"]]
+    assert pipe.call_slot(*args)[1] == slot
+
+
+@pytest.mark.parametrize("skip_retry", [False, True], ids=["skip-primary", "skip-same-slot-retry"])
+@pytest.mark.parametrize("budget_min", [1, 60], ids=["expose-resets", "wait-and-retry"])
+def test_quota_stop_preserves_rate_limit_reset(slot_pipeline, repo, monkeypatch, skip_retry,
+                                              budget_min):
+    clock = FakeClock(datetime(2026, 12, 9, 14))
+    cli, minute = ("codex", 15) if skip_retry else ("claude", 45)
+    pipe, log = slot_pipeline([
+        {"cli": cli, "exit": 1, "stderr": "429 quota exceeded. Try again at 2:%d PM." % minute},
+        {"cli": cli, "stdout": "ok after wait"},
+    ], "quota-stop-wait", clock=clock.now, sleep=clock.sleep,
+        limits={"max_quota_wait_min": budget_min})
+    pipe.quota_stop = {"codex": 80}
+    left = iter([21, 20, 100] if skip_retry else [20, 20])
+    monkeypatch.setattr("lemma.pipeline.read_quota",
+                        lambda sup, clis: {"codex": {"all": {"left": next(left)}}})
+    lineup = pipe.m["lineup"]["T1"]
+    slots = lineup["builder"] if skip_retry else lineup["builder"] + lineup["reviewers"]["tests_ci"]
+    args = ("T1", "reviewer", "tests_ci", slots, repo, "review", ())
+    if budget_min == 1:
+        with pytest.raises(SlotsExhausted) as exc:
+            pipe.call_slot(*args)
+        assert exc.value.reason == "rate_limited"
+        assert list(exc.value.resets) == [(datetime(2026, 12, 9, 14, minute), cli)]
+        assert sum(clock.sleeps) == 0
+    else:
+        assert pipe.call_slot(*args)[1]["cli"] == cli
+        assert sum(clock.sleeps) == (minute + 1) * 60
+        assert [json.loads(row)["cli"] for row in log.read_text().splitlines()] == [cli, cli]
+
+
+def test_quota_stop_does_not_replace_prior_failure_log(slot_pipeline, monkeypatch, repo):
+    pipe, _ = slot_pipeline([{"cli": "claude", "exit": 1, "stderr": "401 Unauthorized"},
+                             {"cli": "claude", "stdout": "ok"}], "quota-stop-swap")
+    pipe.quota_stop = {"codex": 80}
+    monkeypatch.setattr("lemma.pipeline.read_quota",
+                        lambda sup, clis: {"codex": {"all": {"left": 20}}})
+    lineup = pipe.m["lineup"]["T1"]
+    first = lineup["reviewers"]["tests_ci"][0]
+    last = dict(first, model="sonnet")
+    slots = [first, lineup["builder"][0], last]
+    assert pipe.call_slot("T1", "reviewer", "tests_ci", slots, repo, "review", ())[1] == last
+    swap, = pipe.store.load()["tasks"]["T1"]["swaps"]
+    assert (swap["from"], swap["to"], swap["reason"]) == (first, last, "auth_error")
+    name, = swap["logs"]
+    assert "401 Unauthorized" in (pipe.run_dir / "tasks" / "T1" / name).read_text()
 
 
 def test_wait_capped_by_max_quota_wait_min_then_fails(slot_run, make_manifest):

@@ -116,9 +116,7 @@ class TaskPipeline:
         self.timeout = int(self.limits["goldfish_timeout_s"])
         p = paths(manifest)
         self.repo, self.run_branch, self.run_wt = p["repo"], p["run_branch"], p["run_wt"]
-        config, problems = load_config(self.repo)
-        if problems:
-            raise ValueError("\n".join(problems))
+        config, _ = load_config(self.repo)
         self.quota_stop = config["quota_stop"]
 
     # --- goldfish calls ----------------------------------------------------
@@ -212,8 +210,10 @@ class TaskPipeline:
                 spent = e.get("quota_wait_s", 0)
                 if spent + seconds > self.limits["max_quota_wait_min"] * 60:
                     raise
-                # Reserve the budget before sleeping, including across a resume.
+                # A resume during sleep must see the reserved budget and the eligible slots.
                 e["quota_wait_s"] = spent + seconds
+                unavailable = previously_unavailable
+                st["unavailable"] = sorted(unavailable, key=lambda k: (k[0], k[1] or ""))
                 self.store.save(st)
                 note("waiting for %s quota until %s" % (cli, until.strftime("%H:%M")))
                 remaining = seconds
@@ -225,10 +225,6 @@ class TaskPipeline:
                     remaining -= delay
                 if self.sup._closed:
                     raise RuntimeError("supervisor is shutting down")
-                unavailable = previously_unavailable
-                st = self.store.load()
-                st["unavailable"] = sorted(unavailable, key=lambda k: (k[0], k[1] or ""))
-                self.store.save(st)
                 if before_retry is not None:
                     before_retry()
         st = self.store.load()
@@ -264,7 +260,7 @@ class TaskPipeline:
                     raise _TaskFailed(message) from exc
                 return False, message
             env, notice = check_env_with_notice(tmp)
-            env["COMPOSE_PROJECT_NAME"] = os.environ.get(
+            env.setdefault(
                 "COMPOSE_PROJECT_NAME",
                 re.sub(r"[^a-z0-9_-]", "-", "%s-%s-%s" % (
                     NAME, self.m["run_id"].lower(), task_id.lower())))
