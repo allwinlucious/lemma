@@ -17,7 +17,7 @@ CODEX = {"cli": "codex", "model": "gpt-6.2-astra", "effort": "high", "family": "
 
 
 def tw():
-    return {"cli": "agy", "write": {"tests/acc.sh": ACC}, "stdout": "wrote tests"}
+    return {"cli": "claude", "write": {"tests/acc.sh": ACC}, "stdout": "wrote tests"}
 
 
 def build(content="ok\n", cli="codex", **extra):
@@ -37,9 +37,7 @@ class Run:
         task = {"id": "T1", "title": "first", "depends_on": [], "requirements": ["R1"],
                 "risk": "routine", "brief": "make feature.txt say ok", "test_spec": "spec",
                 "panel": list(panel)}
-        lu = {"test_writer": [{"cli": "agy", "model": "gemini-3", "effort": "high",
-                               "family": "gemini"}],
-              "builder": [CODEX],
+        lu = {"test_writer": [CLAUDE], "builder": [CODEX],
               "reviewers": {p: [CLAUDE] for p in panel}}
         lu.update(lineup or {})
         self.m = make_manifest(repo=str(repo), checks=[{"name": "acc", "cmd": "sh tests/acc.sh"}],
@@ -66,6 +64,9 @@ class Run:
             rows = [json.loads(l) for l in f if l.strip()]
         return [r for r in rows if cli is None or r["cli"] == cli]
 
+    def reviews(self):
+        return [r for r in self.log("claude") if "--permission-mode" not in r["argv"]]
+
     def task(self):
         return self.store.load()["tasks"]["T1"]
 
@@ -87,7 +88,7 @@ def test_happy_path_merges_into_run_branch(make_manifest, repo, fake_path, monke
     assert t["state"] == "merged" and t["rounds"] == 0
     assert t["head_sha"] == gitops.head(repo, r.run_branch)
     assert t["slots"]["builder"]["cli"] == "codex"
-    assert t["slots"]["test_writer"]["cli"] == "agy"
+    assert t["slots"]["test_writer"]["cli"] == "claude"
     assert r.store.intent() is None
 
 
@@ -110,7 +111,7 @@ def test_budget_exhausted_fails_and_keeps_branch(make_manifest, repo, fake_path,
     assert t["state"] == "failed" and t["rounds"] == 2
     assert task_wt(r.m, "T1").exists()
     assert gitops.git(repo, "branch", "--list", task_branch(r.m, "T1")) != ""
-    assert len(r.log("claude")) == 3
+    assert len(r.reviews()) == 3
     assert "feature.txt" not in r.run_files()
 
 
@@ -122,7 +123,7 @@ def test_red_checks_send_verbatim_output_to_fixer(make_manifest, repo, fake_path
     stdin = r.log("codex")[1]["stdin"]
     assert "$ sh tests/acc.sh\nACC-FAIL: feature.txt lacks ok\n" in stdin
     assert r.task()["rounds"] == 1
-    assert len(r.log("claude")) == 1  # review only ran once checks were green
+    assert len(r.reviews()) == 1  # review only ran once checks were green
 
 
 def test_malformed_verdict_retried_once_then_counts_as_round(make_manifest, repo, fake_path,
@@ -132,7 +133,7 @@ def test_malformed_verdict_retried_once_then_counts_as_round(make_manifest, repo
     r = Run(make_manifest, repo, fake_path, monkeypatch,
             [tw(), build(), junk, junk, fix, review("APPROVE")])
     assert r.execute() == "merged"
-    assert len(r.log("claude")) == 3
+    assert len(r.reviews()) == 3
     assert r.task()["rounds"] == 1
 
 
@@ -141,7 +142,7 @@ def test_reviewer_never_same_family_as_builder(make_manifest, repo, fake_path, m
             lineup={"reviewers": {"requirements_logic": [CODEX, CLAUDE]}})
     assert r.execute() == "merged"
     assert len(r.log("codex")) == 1  # the builder only; the gpt reviewer slot was skipped
-    assert len(r.log("claude")) == 1
+    assert len(r.reviews()) == 1
     assert r.task()["slots"]["reviewer:requirements_logic"]["family"] == "claude"
 
 
@@ -163,7 +164,7 @@ def test_acceptance_test_modification_is_red_flagged(make_manifest, repo, fake_p
                          ".lemma-submission.md": "done\n"})
     r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), cheat, review("APPROVE")])
     assert r.execute() == "merged"
-    prompt = r.log("claude")[0]["stdin"]
+    prompt = r.reviews()[0]["stdin"]
     flags = prompt.split("## RED FLAGS", 1)[1].split("\n## ", 1)[0]
     assert "- tests/acc.sh" in flags
 
@@ -171,14 +172,14 @@ def test_acceptance_test_modification_is_red_flagged(make_manifest, repo, fake_p
 def test_no_red_flags_when_tests_untouched(make_manifest, repo, fake_path, monkeypatch):
     r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build(), review("APPROVE")])
     assert r.execute() == "merged"
-    assert "- tests/acc.sh" not in r.log("claude")[0]["stdin"]
+    assert "- tests/acc.sh" not in r.reviews()[0]["stdin"]
 
 
 def test_blind_reviewer_sees_only_diff(make_manifest, repo, fake_path, monkeypatch):
     r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build(), review("APPROVE")],
             panel=("robustness_blind",))
     assert r.execute() == "merged"
-    row = r.log("claude")[0]
+    row = r.reviews()[0]
     assert row["cwd_files"] == ["diff.patch"]
     cwd = os.path.realpath(row["cwd"])
     assert not cwd.startswith(os.path.realpath(str(repo)) + os.sep)
@@ -210,7 +211,7 @@ def test_submission_never_committed(make_manifest, repo, fake_path, monkeypatch)
     tdir = r.run_dir / "tasks" / "T1"
     assert (tdir / "submission-0.md").read_text() == "built it\n"
     assert (tdir / "submission-1.md").read_text() == "fixed it\n"
-    assert "fixed it" in r.log("claude")[1]["stdin"]
+    assert "fixed it" in r.reviews()[1]["stdin"]
 
 
 def test_run_branch_moved_rebases_without_consuming_round(make_manifest, repo, fake_path,
@@ -222,7 +223,7 @@ def test_run_branch_moved_rebases_without_consuming_round(make_manifest, repo, f
 
     def review_then_move_run_branch(*a, **kw):
         out = real_review(*a, **kw)
-        if len(r.log("claude")) == 1:  # another task merged meanwhile
+        if len(r.reviews()) == 1:  # another task merged meanwhile
             (run_wt / "other.txt").write_text("other\n")
             gitops.commit_all(run_wt, "other task", [])
         return out
@@ -230,7 +231,7 @@ def test_run_branch_moved_rebases_without_consuming_round(make_manifest, repo, f
     r.pipe._review = review_then_move_run_branch
     assert r.execute() == "merged"
     assert r.task()["rounds"] == 0
-    assert len(r.log("claude")) == 2  # re-reviewed on the rebased revision
+    assert len(r.reviews()) == 2  # re-reviewed on the rebased revision
     assert r.show("other.txt") == "other" and r.show("feature.txt") == "ok"
 
 
@@ -241,7 +242,8 @@ def test_reviewer_skips_every_author_family(make_manifest, repo, fake_path, monk
     agy_review = {"cli": "agy", "stdout": "fine\nVERDICT: APPROVE\n"}
     r = Run(make_manifest, repo, fake_path, monkeypatch,
             [tw(), build("bad\n"), limited, limited, claude_fix, agy_review],
-            lineup={"builder": [CODEX, CLAUDE],
+            lineup={"test_writer": [dict(CLAUDE, model="custom-writer", family="local")],
+                    "builder": [CODEX, CLAUDE],
                     "reviewers": {"requirements_logic": [CODEX, agy]}})
     assert r.execute() == "merged"
     t = r.task()
@@ -267,7 +269,7 @@ def test_repeated_error_moves_reviewer_to_next_slot(make_manifest, repo, fake_pa
             [tw(), build(), boom, boom, review("APPROVE")],
             lineup={"reviewers": {"requirements_logic": [CLAUDE, dict(CLAUDE, model="sonnet")]}})
     assert r.execute() == "merged"
-    models = [row["argv"][row["argv"].index("--model") + 1] for row in r.log("claude")]
+    models = [row["argv"][row["argv"].index("--model") + 1] for row in r.reviews()]
     assert models == ["opus", "opus", "sonnet"]
     assert r.task()["rounds"] == 0
 
@@ -313,7 +315,7 @@ def test_verdict_only_counts_from_ok_run(make_manifest, repo, fake_path, monkeyp
 
 
 def test_no_acceptance_tests_fails(make_manifest, repo, fake_path, monkeypatch):
-    lazy = {"cli": "agy", "stdout": "nothing to do"}
+    lazy = {"cli": "claude", "stdout": "nothing to do"}
     r = Run(make_manifest, repo, fake_path, monkeypatch, [lazy, build(), review("APPROVE")])
     assert r.execute() == "failed"
     assert "test-writer produced no acceptance tests" in r.task()["notes"]
@@ -337,7 +339,7 @@ def test_review_reports_saved_and_artifacts_unique_across_rebase(make_manifest, 
 
     def review_then_move_run_branch(*a, **kw):
         out = real_review(*a, **kw)
-        if len(r.log("claude")) == 2:
+        if len(r.reviews()) == 2:
             (run_wt / "other.txt").write_text("other\n")
             gitops.commit_all(run_wt, "other task", [])
         return out
@@ -413,7 +415,7 @@ def test_errored_fixer_attempts_leave_no_edits(make_manifest, repo, fake_path, m
 
 
 def test_acceptance_tests_passing_early_is_recorded(make_manifest, repo, fake_path, monkeypatch):
-    early = {"cli": "agy", "write": {"tests/acc.sh": "exit 0\n"}, "stdout": "wrote tests"}
+    early = {"cli": "claude", "write": {"tests/acc.sh": "exit 0\n"}, "stdout": "wrote tests"}
     r = Run(make_manifest, repo, fake_path, monkeypatch, [early, build(), review("APPROVE")])
     assert r.execute() == "merged"
     assert r.task()["acc_passed_early"] is True
@@ -468,7 +470,7 @@ def test_reviewer_may_read_only_the_task_dir_holding_the_diff(make_manifest, rep
                                                               monkeypatch):
     r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), build(), review("APPROVE")])
     assert r.execute() == "merged"
-    argv = r.log("claude")[0]["argv"]
+    argv = r.reviews()[0]["argv"]
     add = [argv[i + 1] for i, x in enumerate(argv) if x == "--add-dir"]
     assert len(add) == 1 and os.path.isfile(os.path.join(add[0], "diff.patch"))
     assert not add[0].startswith(str(task_wt(r.m, "T1")))
@@ -521,7 +523,7 @@ def test_reviewer_read_dir_holds_only_diff_and_submission(make_manifest, repo, f
     r = Run(make_manifest, repo, fake_path, monkeypatch,
             [tw(), build(), review("CHANGES", "fix it"), fix, review("APPROVE")])
     assert r.execute() == "merged"
-    for row in r.log("claude"):
+    for row in r.reviews():
         argv = row["argv"]
         add = [argv[i + 1] for i, x in enumerate(argv) if x == "--add-dir"]
         assert len(add) == 1

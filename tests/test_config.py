@@ -23,14 +23,14 @@ def test_defaults_when_no_files(tmp_path):
 def test_repo_overrides_user_overrides_defaults(tmp_path):
     user = tmp_path / "u.json"
     repo = tmp_path / "repo"
-    w(user, {"merge": "manual", "limits": {"task_rounds": 5, "run_repairs": 4},
+    w(user, {"merge": "manual", "limits": {"task_rounds": 5, "verdict_retries": 4},
              "pin": {"builder": ["m1"]}, "ban_families": ["x"]})
     w(repo / ".lemma" / "config.json", {"limits": {"task_rounds": 3}, "ponytail": False,
                                          "efforts": {"high": "xhigh"}})
     cfg, problems = config.load_config(repo, user)
     assert problems == []
     assert cfg["merge"] == "manual" and cfg["ponytail"] is False
-    assert cfg["limits"] == dict(DEFAULT_LIMITS, task_rounds=3, run_repairs=4)
+    assert cfg["limits"] == dict(DEFAULT_LIMITS, task_rounds=3, verdict_retries=4)
     assert cfg["efforts"] == {"trivial": "low", "routine": "medium", "high": "xhigh"}
     assert cfg["pin"] == {"builder": ["m1"]} and cfg["ban_families"] == ["x"]
 

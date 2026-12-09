@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import os
-import shutil
+import re
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -18,7 +19,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from . import NAME, gitops
 from .adapters import get_adapter
 from .adapters.base import DetectInfo, ModelInfo
-from .manifest import ManifestError, load_manifest, manifest_hash, validate
+from .manifest import ManifestError, ignore_run_repairs, load_manifest, validate
 from .proc import Supervisor
 from .report import write_report
 from .resume import clean, reconcile
@@ -158,19 +159,36 @@ def _execute(m: dict, store: StateStore, run_dir: Path, parent_pid: int) -> int:
     return EXIT_OK if result == "complete" else EXIT_PARTIAL
 
 
-def _run(args, parent_pid: int) -> int:
+def _approved_manifest(path: Path):
+    """Hash, parse and snapshot one read of the approved run.json."""
     try:
-        m = load_manifest(args.manifest)
-    except ManifestError as e:
-        _err(str(e))
-        return EXIT_INVALID
+        raw = path.read_bytes()
+        with (path.parent / "approved.sha256").open("rb") as f:
+            approval = f.read(1025)
+    except OSError as e:
+        raise _BadInput("cannot verify manifest approval: %s" % e)
+    token = approval.strip()
+    if len(approval) > 1024 or not re.fullmatch(rb"[0-9a-fA-F]{64}", token):
+        raise _BadInput("malformed approved.sha256: expected one 64-digit hex digest")
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != token.decode("ascii").lower():
+        raise _BadInput("manifest changed: %s does not match approved.sha256" % path)
+    m = load_manifest(path, raw=raw)
+    run_dir = Path(m["repo"]) / ("." + NAME) / "runs" / m["run_id"]
+    if path.parent.resolve() != run_dir.resolve() or path.name != "run.json":
+        raise _BadInput("approved manifest must be %s" % (run_dir / "run.json"))
+    return m, raw, digest
+
+
+def _run(args, parent_pid: int) -> int:
+    m, raw, digest = _approved_manifest(args.manifest)
     repo = Path(m["repo"])
     try:
         gitops.ensure_excluded(repo)  # keep .lemma/ out of the user's status
     except gitops.GitError as e:
         _err("repo %s: %s" % (repo, e))
         return EXIT_INVALID
-    run_dir = repo / ("." + NAME) / "runs" / m["run_id"]
+    run_dir = args.manifest.parent.resolve()
     store = StateStore(run_dir)
     try:
         store.acquire_lock()
@@ -181,9 +199,8 @@ def _run(args, parent_pid: int) -> int:
         if store.path.exists():
             _err("run already exists; use resume or clean (%s)" % run_dir)
             return EXIT_INVALID
-        copy = run_dir / MANIFEST_COPY
-        shutil.copyfile(str(args.manifest), str(copy))
-        store.init(m, manifest_hash(copy))
+        (run_dir / MANIFEST_COPY).write_bytes(raw)
+        store.init(m, digest)
         return _execute(m, store, run_dir, parent_pid)
     finally:
         store.release_lock()
@@ -200,6 +217,7 @@ def _run_dir(path: Path) -> Optional[Path]:
 
 
 def _resume(args, parent_pid: int) -> int:
+    m, _, digest = _approved_manifest(args.run_dir / "run.json")
     run_dir = _run_dir(args.run_dir)
     if run_dir is None:
         return EXIT_INVALID
@@ -210,14 +228,8 @@ def _resume(args, parent_pid: int) -> int:
         _err(str(e))
         return EXIT_LOCKED
     try:
-        copy = run_dir / MANIFEST_COPY
-        try:
-            m = load_manifest(copy)
-        except ManifestError as e:
-            _err(str(e))
-            return EXIT_INVALID
-        if manifest_hash(copy) != store.load().get("manifest_hash"):
-            _err("manifest changed since the run started (%s); start a new run instead" % copy)
+        if digest != store.load().get("manifest_hash"):
+            _err("manifest changed since the run started (%s); start a new run instead" % run_dir)
             return EXIT_INVALID
         reconcile(m, store)
         return _execute(m, store, run_dir, parent_pid)
@@ -367,6 +379,7 @@ def _lineup(args, parent_pid: int) -> int:
     run.setdefault("ponytail", config["ponytail"])
     run.setdefault("merge", config["merge"])
     run["limits"] = dict(config["limits"], **(draft.get("limits") or {}))
+    ignore_run_repairs(run["limits"], args.draft)
     run["tasks"] = [dict(t, panel=res["panels"][t["id"]]) for t in draft["tasks"]]
     problems = validate(run)
     if problems:
@@ -380,10 +393,7 @@ def _lineup(args, parent_pid: int) -> int:
 
 def _preflight(args, parent_pid: int) -> int:
     from .preflight import preflight
-    try:
-        m = load_manifest(args.manifest)
-    except ManifestError as e:
-        raise _BadInput(str(e))
+    m = load_manifest(args.manifest)
     if args.discovered:  # nothing to probe
         problems = preflight(m, None, _discovered_from(args.discovered, parent_pid))
     else:
@@ -409,7 +419,7 @@ def _slots_file(path: Path) -> Dict[str, List[dict]]:
 
 @contextmanager
 def _supervisor(parent_pid: int):
-    sup = Supervisor(parent_pid=parent_pid)
+    sup = Supervisor(parent_pid=session_pid() if parent_pid == "auto" else parent_pid)
     sup.install()
     try:
         yield sup
@@ -467,10 +477,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "status":
         return _status(args)
     parent_pid = getattr(args, "parent_pid", None)
-    if parent_pid == "auto":
-        parent_pid = session_pid()
     try:
         return COMMANDS[args.cmd](args, parent_pid)
-    except _BadInput as e:
+    except (_BadInput, ManifestError) as e:
         _err(str(e))
         return EXIT_INVALID

@@ -24,8 +24,8 @@ def slot_run(make_manifest, repo, fake_path, monkeypatch, tmp_path):
             (run_dir / "tasks" / task["id"]).mkdir(parents=True)
         pipeline = TaskPipeline(manifest, store, Supervisor(), run_dir, backoff_s=0)
 
-        def call(task, slots):
-            _, slot = pipeline.call_slot(task, "reviewer", "tests_ci", slots, repo, "review", [])
+        def call(task, slots, role="reviewer", persona="tests_ci", excluded=()):
+            _, slot = pipeline.call_slot(task, role, persona, slots, repo, "review", excluded)
             return slot
 
         return call, Path(env["LEMMA_FAKE_LOG"]), store
@@ -106,3 +106,88 @@ def test_missing_cli_falls_back_once_and_records_error(slot_run, tmp_path, monke
     assert "stderr:\ncodex executable missing" in (
         tmp_path / "missing-cli" / "tasks" / "T1" / name).read_text()
     assert any(name in event["message"] for event in state["events"])
+
+
+def test_slot_that_cannot_enforce_role_is_skipped_not_launched(slot_run, repo):
+    """R5: Slots whose adapter cannot enforce the role (primary or fallback) are skipped with a note and never launched; agy refuses edit roles."""
+    from lemma.adapters import get_adapter
+    from lemma.adapters.base import ROLE_EDIT, ROLE_READ_ONLY
+    from lemma.slots import SlotsExhausted
+
+    agy = {"cli": "agy", "model": "gemini-4-neon", "effort": "high", "family": "gemini"}
+    cursor = {"cli": "cursor", "model": "grok-4.7", "effort": "high", "family": "grok"}
+    codex_a = {"cli": "codex", "model": "gpt-a", "effort": "high", "family": "gpt"}
+    codex_b = {"cli": "codex", "model": "gpt-b", "effort": "high", "family": "gpt"}
+
+    steps = [
+        {"cli": "codex", "stdout": "built"},
+        {"cli": "codex", "exit": 1, "stderr": "401 Unauthorized"},
+        {"cli": "codex", "stdout": "fixed"},
+    ]
+    call, log, store = slot_run(steps, "enforce-role")
+    assert call("T1", [agy, codex_a], role="builder", persona=None,
+                excluded=("claude",)) == codex_a
+    assert call("T2", [codex_a, cursor, codex_b], role="fixer", persona=None,
+                excluded=("claude",)) == codex_b
+
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [(r["cli"], r["argv"][r["argv"].index("-m") + 1]) for r in rows] == [
+        ("codex", "gpt-a"),
+        ("codex", "gpt-a"),
+        ("codex", "gpt-b"),
+    ]
+    messages = "\n".join(e["message"] for e in store.load()["events"])
+    assert "skip" in messages.lower()
+    assert "gemini-4-neon" in messages
+    assert "grok-4.7" in messages
+
+    exhaust_call, exhaust_log, _ = slot_run([], "enforce-none")
+    with pytest.raises(SlotsExhausted):
+        exhaust_call("T1", [agy, cursor], role="test_writer", persona=None)
+    assert not exhaust_log.exists()
+
+    agy_adapter = get_adapter("agy")
+    for edit_role in sorted(ROLE_EDIT):
+        with pytest.raises((ValueError, RuntimeError, NotImplementedError)):
+            agy_adapter.argv(edit_role, agy, repo, "p", repo / "out.txt", 60)
+    for ro_role in sorted(ROLE_READ_ONLY):
+        argv, _ = agy_adapter.argv(ro_role, agy, repo, "p", repo / "out.txt", 60)
+        assert argv[argv.index("--mode") + 1] == "plan"
+
+
+def test_family_mismatch_skipped(slot_run):
+    """R5: Slots whose family disagrees with the model's known family (primary or fallback) are skipped with a note and never launched; unknown models still run."""
+    from lemma.slots import SlotsExhausted
+
+    disguised_opus = {"cli": "claude", "model": "opus", "effort": "high", "family": "gemini"}
+    disguised_gpt = {"cli": "codex", "model": "gpt-6.2-astra", "effort": "high", "family": "gemini"}
+    codex_fail = {"cli": "codex", "model": "gpt-a", "effort": "high", "family": "gpt"}
+    claude_sonnet = {"cli": "claude", "model": "sonnet", "effort": "high", "family": "claude"}
+    unknown_model = {"cli": "claude", "model": "custom-local-v1", "effort": "high",
+                     "family": "local"}
+
+    steps = [
+        {"cli": "codex", "exit": 1, "stderr": "401 Unauthorized"},
+        {"cli": "claude", "stdout": "review ok"},
+        {"cli": "claude", "stdout": "unknown model ok"},
+    ]
+    call, log, store = slot_run(steps, "family-mismatch")
+    assert call("T1", [disguised_opus, codex_fail, disguised_gpt, claude_sonnet]) == claude_sonnet
+    assert call("T2", [disguised_opus, unknown_model], excluded=("claude",)) == unknown_model
+
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    launched = [(r["cli"], r["argv"][r["argv"].index("--model" if r["cli"] == "claude" else "-m") + 1])
+                for r in rows]
+    assert launched == [
+        ("codex", "gpt-a"),
+        ("claude", "sonnet"),
+        ("claude", "custom-local-v1"),
+    ]
+    messages = "\n".join(e["message"] for e in store.load()["events"])
+    assert "opus" in messages and "gpt-6.2-astra" in messages
+    assert "skip" in messages.lower()
+
+    exhaust_call, exhaust_log, _ = slot_run([], "family-mismatch-all")
+    with pytest.raises(SlotsExhausted):
+        exhaust_call("T1", [disguised_opus, disguised_gpt])
+    assert not exhaust_log.exists()

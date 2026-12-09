@@ -86,7 +86,7 @@ Show, in one message:
 - **Plan review**: each persona's verdict, and any persona that was skipped (no independent model), marked as skipped.
 - **Preflight** result.
 - **What runs as the user**: the checks run code the goldfish wrote, as the user, with the user's file access and network (secret-looking environment variables are withheld, nothing else is sandboxed). Name the check commands and say this plainly.
-- **Run settings**: local mode (nothing is pushed), base branch, `merge` (`auto` merges the run branch into the base only if the base is not checked out in any working tree; otherwise the report gives the merge command), `limits`. **Ponytail style is on by default** for builders and fixers (smallest change that fully solves the task); the user can turn it off now.
+- **Run settings**: local mode (nothing is pushed), base branch, `merge` (`auto` merges the run branch into the base only if the base is not checked out in any working tree; otherwise the report gives the merge command), and the limits `task_rounds`, `verdict_retries` and `goldfish_timeout_s`. **Ponytail style is on by default** for builders and fixers (smallest change that fully solves the task); the user can turn it off now.
 
 Ask for a single explicit "yes". Nothing runs before it. Anything other than yes is a change request: update the draft, re-run `lineup` and `preflight`, show the gate again, and ask again.
 

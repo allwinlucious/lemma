@@ -147,7 +147,7 @@ class ReviewDiagnostics(TestCase):
                 self.assertEqual(scheduler.pipe.execute("T1"), "failed")
             self.assertEqual(store.load()["tasks"]["T1"]["notes"],
                              ["failed to run builder: rate_limited"])
-            with patch("lemma.scheduler.gitops.head"), patch.object(
+            with patch("lemma.scheduler.gitops.head", return_value="a" * 40), patch.object(
                     scheduler.pipe, "call_slot",
                     side_effect=SlotsExhausted("test_writer", "unavailable")):
                 self.assertFalse(scheduler.final_gate())
