@@ -479,3 +479,256 @@ def test_wait_note_recorded(slot_run):
     events = [e["message"] for e in state["events"] if e["task"] == "T1"]
     assert 1 <= sum(expected_note in m for m in events) <= 2
 
+
+HANDOFF_TEXT = (
+    "A previous agent (%s %s) hit its usage limit mid-task. Its partial work is in "
+    "the working tree (see git status / git diff HEAD) and its progress notes are in "
+    ".lemma-notes.md if present. Continue from that work; redo a part only if it is wrong."
+)
+
+
+@pytest.mark.parametrize("task_id,role", [
+    ("T1", "test_writer"),
+    ("T1", "builder"),
+    ("T1", "fixer"),
+    ("_final", "test_writer"),
+])
+def test_rate_limited_edit_attempt_keeps_worktree_for_next_slot(slot_pipeline, repo, task_id, role):
+    """[R1] When an edit-role attempt ends RATE_LIMITED, the next attempt in the fallback chain keeps the worktree."""
+    codex_a = {"cli": "codex", "model": "gpt-a", "effort": "high", "family": "gpt"}
+    claude_opus = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
+
+    # Non-distant 429 retries the same slot once and then falls back to the next slot;
+    # both transitions in the fallback chain must keep tracked edits and untracked files.
+    pipe, log = slot_pipeline([
+        {"cli": "codex", "exit": 1, "stderr": "429 rate limit exceeded",
+         "write": {"a.txt": "edited\n", "part1.txt": "first\n", ".lemma-notes.md": "step 1\n"}},
+        {"cli": "codex", "exit": 1, "stderr": "429 rate limit exceeded",
+         "write": {"part2.txt": "second\n", ".lemma-notes.md": "step 2\n"}},
+        {"cli": "claude", "write": {"done.txt": "ok\n"}, "stdout": "completed"},
+    ], "keep-wt-%s-%s" % (task_id, role))
+    wt = pipe.run_wt if task_id == "_final" else task_wt(pipe.m, task_id)
+    gitops.add_worktree(repo, wt, "branch-%s-%s" % (task_id, role), "HEAD")
+
+    _, chosen = pipe.call_slot(task_id, role, None, [codex_a, claude_opus], wt, "do work", ())
+    assert chosen == claude_opus
+
+    first, retry, fallback = [json.loads(line) for line in log.read_text().splitlines()]
+    assert "part1.txt" not in first["cwd_files"]
+    assert "part1.txt" in retry["cwd_files"] and ".lemma-notes.md" in retry["cwd_files"]
+    assert "part1.txt" in fallback["cwd_files"] and "part2.txt" in fallback["cwd_files"]
+    assert ".lemma-notes.md" in fallback["cwd_files"]
+    assert (wt / "a.txt").read_text() == "edited\n"
+    assert (wt / "part1.txt").read_text() == "first\n"
+    assert (wt / "part2.txt").read_text() == "second\n"
+    assert (wt / "done.txt").read_text() == "ok\n"
+
+    # Distant reset skips the same-slot retry and moves straight to the next slot, also keeping edits.
+    clock = FakeClock(datetime(2026, 12, 9, 14, 0, 0))
+    pipe2, log2 = slot_pipeline([
+        {"cli": "codex", "exit": 1,
+         "stderr": "ERROR: You've hit your usage limit. Try again at 11:30 PM.",
+         "write": {"a.txt": "distant-edit\n", "distant.txt": "kept\n"}},
+        {"cli": "claude", "stdout": "finished"},
+    ], "keep-distant-%s-%s" % (task_id, role), clock=clock.now, sleep=clock.sleep)
+    wt2 = pipe2.run_wt if task_id == "_final" else task_wt(pipe2.m, task_id)
+    gitops.add_worktree(repo, wt2, "distant-%s-%s" % (task_id, role), "HEAD")
+
+    _, chosen2 = pipe2.call_slot(task_id, role, None, [codex_a, claude_opus], wt2, "do work", ())
+    assert chosen2 == claude_opus
+    _, next_slot_row = [json.loads(line) for line in log2.read_text().splitlines()]
+    assert "distant.txt" in next_slot_row["cwd_files"]
+    assert (wt2 / "a.txt").read_text() == "distant-edit\n"
+    assert (wt2 / "distant.txt").read_text() == "kept\n"
+
+
+@pytest.mark.parametrize("failure_kind", [
+    "error",
+    "timeout",
+    "credit_refusal",
+    "family_and_enforce_skip",
+])
+def test_error_and_timeout_still_reset_worktree(slot_pipeline, repo, monkeypatch, failure_kind):
+    """[R1] Non-RATE_LIMITED failures (ERROR, TIMEOUT, credit refusal, family/enforce skip) still reset the worktree."""
+    from dataclasses import replace
+
+    codex_a = {"cli": "codex", "model": "gpt-a", "effort": "high", "family": "gpt"}
+    claude_fable = {"cli": "claude", "model": "fable", "effort": "high", "family": "claude"}
+    claude_sonnet = {"cli": "claude", "model": "sonnet", "effort": "high", "family": "claude"}
+    claude_opus = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
+    agy_edit = {"cli": "agy", "model": "gemini-4-neon", "effort": "high", "family": "gemini"}
+    disguised_opus = {"cli": "claude", "model": "opus", "effort": "high", "family": "gemini"}
+
+    dirty = {"a.txt": "clobbered\n", "junk.txt": "partial\n"}
+    credit_msg = (
+        "Fable 5.2 requires usage credits. Switch to another model, or manage usage credits "
+        "at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue."
+    )
+    sup = Supervisor()
+    if failure_kind == "error":
+        slots = [codex_a]
+        steps = [
+            {"cli": "codex", "exit": 1, "stderr": "boom", "write": dirty, "commit": True},
+            {"cli": "codex", "stdout": "ok"},
+        ]
+    elif failure_kind == "timeout":
+        slots = [codex_a]
+        steps = [
+            {"cli": "codex", "exit": 1, "stderr": "", "write": dirty},
+            {"cli": "codex", "stdout": "ok"},
+        ]
+        real_run = sup.run
+        calls = []
+
+        def timeout_first(argv, *args, **kwargs):
+            res = real_run(argv, *args, **kwargs)
+            if argv[:2] == ["codex", "exec"]:
+                calls.append(1)
+                if len(calls) == 1:
+                    return replace(res, timed_out=True)
+            return res
+
+        monkeypatch.setattr(sup, "run", timeout_first)
+    elif failure_kind == "credit_refusal":
+        slots = [claude_fable, claude_opus]
+        steps = [
+            {"cli": "claude", "write": dirty, "stdout": credit_msg},
+            {"cli": "claude", "stdout": "ok"},
+        ]
+    else:
+        slots = [codex_a, agy_edit, disguised_opus, claude_opus]
+        steps = [
+            {"cli": "codex", "exit": 1, "stderr": "401 Unauthorized", "write": dirty},
+            {"cli": "claude", "stdout": "ok"},
+        ]
+
+    pipe, log = slot_pipeline(steps, "reset-" + failure_kind, sup=sup)
+    wt = task_wt(pipe.m, "T1")
+    gitops.add_worktree(repo, wt, "reset-" + failure_kind, "HEAD")
+
+    pipe.call_slot("T1", "builder", None, slots, wt, "build feature", ())
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(rows) == 2
+    assert "junk.txt" not in rows[1]["cwd_files"]
+    assert "a.txt" in rows[1]["cwd_files"]
+    assert "A previous agent" not in rows[1]["stdin"]
+    assert (wt / "a.txt").read_text() == "one\n"
+    assert not (wt / "junk.txt").exists()
+
+    # Even after a RATE_LIMITED handoff kept partial work, a subsequent non-rate-limit failure
+    # resets the worktree back to the pre-call HEAD and does not append the handoff section.
+    clock = FakeClock(datetime(2026, 12, 9, 14, 0, 0))
+    sup2 = Supervisor()
+    rl_step = {
+        "cli": "codex", "exit": 1,
+        "stderr": "ERROR: You've hit your usage limit. Try again at 11:30 PM.",
+        "write": {"rate_kept.txt": "partial\n"},
+    }
+    if failure_kind == "error":
+        slots2 = [codex_a, claude_opus]
+        steps2 = [
+            rl_step,
+            {"cli": "claude", "exit": 1, "stderr": "boom", "write": dirty, "commit": True},
+            {"cli": "claude", "stdout": "recovered"},
+        ]
+    elif failure_kind == "timeout":
+        slots2 = [codex_a, claude_opus]
+        steps2 = [
+            rl_step,
+            {"cli": "claude", "exit": 1, "stderr": "", "write": dirty},
+            {"cli": "claude", "stdout": "recovered"},
+        ]
+        real_run2 = sup2.run
+        claude_calls = []
+
+        def timeout_first_claude(argv, *args, **kwargs):
+            res = real_run2(argv, *args, **kwargs)
+            if argv[:1] == ["claude"]:
+                claude_calls.append(1)
+                if len(claude_calls) == 1:
+                    return replace(res, timed_out=True)
+            return res
+
+        monkeypatch.setattr(sup2, "run", timeout_first_claude)
+    elif failure_kind == "credit_refusal":
+        slots2 = [codex_a, claude_fable, claude_opus]
+        steps2 = [
+            rl_step,
+            {"cli": "claude", "write": dirty, "stdout": credit_msg},
+            {"cli": "claude", "stdout": "recovered"},
+        ]
+    else:
+        slots2 = [codex_a, claude_sonnet, agy_edit, disguised_opus, claude_opus]
+        steps2 = [
+            rl_step,
+            {"cli": "claude", "exit": 1, "stderr": "401 Unauthorized", "write": dirty},
+            {"cli": "claude", "stdout": "recovered"},
+        ]
+
+    pipe2, log2 = slot_pipeline(
+        steps2, "reset-after-rl-" + failure_kind, clock=clock.now, sleep=clock.sleep, sup=sup2,
+    )
+    wt2 = task_wt(pipe2.m, "T1")
+    gitops.add_worktree(repo, wt2, "reset-after-rl-" + failure_kind, "HEAD")
+
+    pipe2.call_slot("T1", "builder", None, slots2, wt2, "build feature", ())
+    _, after_rl, after_fail = [json.loads(line) for line in log2.read_text().splitlines()]
+    assert "rate_kept.txt" in after_rl["cwd_files"]
+    assert "rate_kept.txt" not in after_fail["cwd_files"]
+    assert "junk.txt" not in after_fail["cwd_files"]
+    assert "A previous agent" not in after_fail["stdin"]
+    assert (wt2 / "a.txt").read_text() == "one\n"
+
+
+@pytest.mark.parametrize("task_id,role", [
+    ("T1", "test_writer"),
+    ("T1", "builder"),
+    ("T1", "fixer"),
+    ("_final", "test_writer"),
+])
+def test_handoff_section_appended_after_rate_limit(slot_pipeline, repo, task_id, role):
+    """[R1] After RATE_LIMITED on an edit role, the next attempt's prompt gets the appended handoff section naming (<cli> <model>)."""
+    codex_a = {"cli": "codex", "model": "gpt-a", "effort": "high", "family": "gpt"}
+    claude_opus = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
+    claude_sonnet = {"cli": "claude", "model": "sonnet", "effort": "high", "family": "claude"}
+
+    clock = FakeClock(datetime(2026, 12, 9, 14, 0, 0))
+    base_prompt = "Primary instructions.\nFollow all rules."
+    pipe, log = slot_pipeline([
+        {"cli": "codex", "exit": 1,
+         "stderr": "ERROR: You've hit your usage limit. Try again at 11:30 PM."},
+        {"cli": "claude", "exit": 1, "stderr": "API Error: 429 rate_limit_error"},
+        {"cli": "claude", "exit": 1, "stderr": "API Error: 429 rate_limit_error"},
+        {"cli": "claude", "stdout": "done"},
+    ], "handoff-prompt-%s-%s" % (task_id, role), clock=clock.now, sleep=clock.sleep)
+    wt = pipe.run_wt if task_id == "_final" else task_wt(pipe.m, task_id)
+    gitops.add_worktree(repo, wt, "handoff-%s-%s" % (task_id, role), "HEAD")
+
+    _, chosen = pipe.call_slot(
+        task_id, role, None, [codex_a, claude_opus, claude_sonnet], wt, base_prompt, (),
+    )
+    assert chosen == claude_sonnet
+
+    p0, p1, p2, p3 = [json.loads(line)["stdin"] for line in log.read_text().splitlines()]
+    assert p0 == base_prompt
+    for prompt_seen, expected_prev in (
+        (p1, ("codex", "gpt-a")),
+        (p2, ("claude", "opus")),
+        (p3, ("claude", "opus")),
+    ):
+        assert prompt_seen.startswith(base_prompt.rstrip("\n") + "\n")
+        tail = prompt_seen[len(base_prompt.rstrip("\n")):]
+        assert HANDOFF_TEXT % expected_prev in tail
+        assert prompt_seen.count("A previous agent") == 1
+
+    # Read-only roles in the task worktree never get the edit-role handoff section on RATE_LIMITED.
+    ro_pipe, ro_log = slot_pipeline([
+        {"cli": "claude", "exit": 1, "stderr": "API Error: 429 rate_limit_error"},
+        {"cli": "claude", "stdout": "VERDICT: APPROVE"},
+    ], "handoff-ro-%s-%s" % (task_id, role))
+    ro_wt = task_wt(ro_pipe.m, "T1")
+    gitops.add_worktree(repo, ro_wt, "handoff-ro-%s-%s" % (task_id, role), "HEAD")
+    ro_pipe.call_slot("T1", "reviewer", "tests_ci", [claude_opus], ro_wt, base_prompt, ())
+    ro_first, ro_retry = [json.loads(line)["stdin"] for line in ro_log.read_text().splitlines()]
+    assert ro_first == base_prompt
+    assert ro_retry == base_prompt
