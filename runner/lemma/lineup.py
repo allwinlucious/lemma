@@ -11,7 +11,7 @@ from typing import Callable, Dict, List, Optional
 
 from lemma.adapters.base import ModelInfo
 from lemma.config import EFFORTS, RISKS
-from lemma.quota import CREDIT_DENIAL, group_for
+from lemma.quota import CREDIT_DENIAL, group_for, stop_note
 from lemma.scores import load_weights, normalize, resolve, role_score
 
 PANELS = {"trivial": ["requirements_logic"],
@@ -61,6 +61,13 @@ def step_up_effort(builder_effort: str, target: str, efforts: List[str]) -> str:
     return clamp_effort(target, efforts)
 
 
+def _review_efforts(m: ModelInfo) -> List[str]:
+    offered = m.efforts
+    if m.has_bare and offered and _CURSOR_BARE_EFFORT not in offered:
+        offered = [*offered, _CURSOR_BARE_EFFORT]
+    return offered
+
+
 class _Proposer:
     def __init__(self, available, scores, config, can_enforce, quota, lead_cli):
         self.scores = scores
@@ -91,7 +98,11 @@ class _Proposer:
         claude_error = self.quota.get("claude", {}).get("error", "")
         usable = []
         for m in sorted(available, key=lambda m: (m.cli, m.id)):
-            if m.cli == "claude" and CREDIT_DENIAL in claude_error.lower():
+            stopped = stop_note(m.cli, self.quota.get(m.cli, {}),
+                                config.get("quota_stop", {}))
+            if stopped:
+                self.note(stopped)
+            elif m.cli == "claude" and CREDIT_DENIAL in claude_error.lower():
                 self.note("%s (%s): unusable, %s" % (m.id, m.cli, CREDIT_DENIAL))
             elif not m.family:
                 self.note("%s (%s): unknown family, not used" % (m.id, m.cli))
@@ -154,6 +165,18 @@ class _Proposer:
         (unless pinned) prefers a family not in it. Fallbacks keep the score order.
         avoid: when degraded (ok accepts every family), slots of this family go last."""
         cands = [m for m in self.models if self.can_enforce(m.cli, role)]
+        cap = self.config.get("limits", {}).get("max_reviewer_effort", "high")
+        if role in ("reviewer", "blind_reviewer"):
+            cands = [m for m in cands if not _review_efforts(m) or any(
+                e in EFFORTS and EFFORTS.index(e) <= EFFORTS.index(cap)
+                for e in _review_efforts(m))]
+        if (self.lead_cli and role in ("builder", "test_writer", "fixer")
+                and not self.config.get("lead_writes", False)):
+            others = [m for m in cands if m.cli != self.lead_cli]
+            if any(ok(m) for m in others):
+                cands = others
+            elif any(ok(m) and m.cli == self.lead_cli for m in cands):
+                self.note("lead CLI used as writer: no other CLI can write")
         if (self.lead_cli and role in ("reviewer", "blind_reviewer", "plan_reviewer")
                 and not self.config.get("lead_reviews", False)):
             lead_cands = [m for m in cands if m.cli == self.lead_cli]
@@ -171,14 +194,23 @@ class _Proposer:
 
         cands.sort(key=rank)
         pinned = []
+        pin_efforts = {}
         for pid in (self.config.get("pin") or {}).get(role, []):
             hits = [m for m in cands if pid in (m.id, m.base)]
+            pin_effort = None
+            if not hits and role in ("reviewer", "blind_reviewer"):
+                base, _, suffix = pid.rpartition("-")
+                if suffix in EFFORTS:
+                    hits = [m for m in cands if base in (m.id, m.base)]
+                    pin_effort = suffix
             if not hits:
                 self.note("pin %s for %s: not available, ignored" % (pid, role))
             for m in hits:
                 if ok(m):
                     if m not in pinned:
                         pinned.append(m)
+                        if pin_effort:
+                            pin_efforts[m.cli, m.id] = pin_effort
                 else:
                     self.note("pin %s for %s (%s): breaks family independence, ignored"
                               % (pid, role, label))
@@ -210,6 +242,16 @@ class _Proposer:
         for m in chosen:
             slot = {"cli": m.cli, "model": m.id, "effort": effort(m), "family": m.family,
                     "efforts": list(m.efforts)}
+            if role in ("reviewer", "blind_reviewer"):
+                offered = _review_efforts(m)
+                requested = pin_efforts.get((m.cli, m.id))
+                if requested:
+                    slot["effort"] = clamp_effort(requested, offered)
+                    if EFFORTS.index(requested) > EFFORTS.index(cap):
+                        self.note("%s: pinned effort %s lowered to cap %s"
+                                  % (label, requested, cap))
+                if EFFORTS.index(slot["effort"]) > EFFORTS.index(cap):
+                    slot["effort"] = clamp_effort(cap, offered)
             if m.cli in ("agy", "cursor") and (
                     not m.efforts or (m.has_bare and slot["effort"] == _CURSOR_BARE_EFFORT
                                      and _CURSOR_BARE_EFFORT not in m.efforts)):
@@ -238,6 +280,9 @@ def propose(tasks: List[dict], lead: dict, available: List[ModelInfo], scores: d
         if risk not in RISKS:
             raise LineupError("task %s: risk must be one of %s" % (tid, "|".join(RISKS)))
         target = efforts[risk]
+        cap = config.get("limits", {}).get("max_reviewer_effort", "high")
+        if EFFORTS.index(target) > EFFORTS.index(cap):
+            p.note("task %s: reviewer effort override %s lowered to cap %s" % (tid, target, cap))
 
         def clamped(m, target=target):
             return clamp_effort(target, m.efforts)
@@ -250,10 +295,7 @@ def propose(tasks: List[dict], lead: dict, available: List[ModelInfo], scores: d
                         avoid=bfam)
 
         def stepped(m, target=target, beff=beff):
-            offered = m.efforts
-            if m.has_bare and offered and _CURSOR_BARE_EFFORT not in offered:
-                offered = [*offered, _CURSOR_BARE_EFFORT]
-            return step_up_effort(beff, target, offered)
+            return step_up_effort(beff, target, _review_efforts(m))
 
         panels[tid] = panel_for(t)
         reviewers = {}

@@ -15,7 +15,7 @@ def w(path, data):
 def test_defaults_when_no_files(tmp_path):
     cfg, problems = config.load_config(tmp_path / "repo", tmp_path / "none.json")
     assert cfg == config.DEFAULTS and problems == []
-    assert cfg["limits"] == DEFAULT_LIMITS
+    assert cfg["limits"] == dict(DEFAULT_LIMITS, max_reviewer_effort="high")
     cfg["limits"]["task_rounds"] = 99
     assert config.DEFAULTS["limits"]["task_rounds"] == DEFAULT_LIMITS["task_rounds"]
 
@@ -30,7 +30,8 @@ def test_repo_overrides_user_overrides_defaults(tmp_path):
     cfg, problems = config.load_config(repo, user)
     assert problems == []
     assert cfg["merge"] == "manual" and cfg["ponytail"] is False
-    assert cfg["limits"] == dict(DEFAULT_LIMITS, task_rounds=3, verdict_retries=4)
+    assert cfg["limits"] == dict(DEFAULT_LIMITS, max_reviewer_effort="high",
+                                 task_rounds=3, verdict_retries=4)
     assert cfg["efforts"] == {"trivial": "low", "routine": "medium", "high": "xhigh"}
     assert cfg["pin"] == {"builder": ["m1"]} and cfg["ban_families"] == ["x"]
 
@@ -202,3 +203,102 @@ print(json.dumps({
         "scores": score_data, "config": config_data, "config_problems": [],
         "manifest": manifest_data, "codex": output, "codex_invalid": output + "\ufffd",
     }
+
+
+def test_unknown_max_reviewer_effort_is_error(tmp_path, make_manifest, capsys):
+    """R2: limits.max_reviewer_effort defaults to 'high', accepts EFFORTS, and rejects unknown values."""
+    from lemma import cli
+
+    repo = tmp_path / "repo"
+    none = tmp_path / "none.json"
+    cfg, problems = config.load_config(repo, none)
+    assert problems == []
+    assert cfg["limits"]["max_reviewer_effort"] == "high"
+
+    for effort in config.EFFORTS:
+        w(repo / ".lemma" / "config.json", {"limits": {"max_reviewer_effort": effort}})
+        cfg, problems = config.load_config(repo, none)
+        assert problems == [], effort
+        assert cfg["limits"]["max_reviewer_effort"] == effort
+
+    cfg = _layered(tmp_path, {"limits": {"max_reviewer_effort": "low"}},
+                   {"limits": {"max_reviewer_effort": "xhigh"}})
+    assert cfg["limits"]["max_reviewer_effort"] == "xhigh"
+
+    user = tmp_path / "u.json"
+    for invalid in ("extreme", "HIGH", "", 2, True, None, ["high"]):
+        w(user, {"limits": {"max_reviewer_effort": invalid}})
+        cfg, problems = config.load_config(None, user)
+        assert any("max_reviewer_effort" in p for p in problems), (invalid, problems)
+        assert cfg["limits"]["max_reviewer_effort"] == "high"
+
+    w(repo / ".lemma" / "config.json", {"limits": {"max_reviewer_effort": "bogus-effort"}})
+    draft = tmp_path / "draft.json"
+    w(draft, make_manifest(repo=str(repo)))
+    discovered = tmp_path / "discovered.json"
+    w(discovered, {})
+    out = tmp_path / "out.json"
+    assert cli.main(["lineup", "--draft", str(draft), "--out", str(out),
+                     "--discovered", str(discovered), "--no-quota"]) == 2
+    assert "max_reviewer_effort" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_quota_stop_validation(tmp_path, make_manifest, capsys):
+    """R5: quota_stop maps known CLI names to numbers in 1..100; unknown CLIs or out-of-range values fail validation."""
+    from lemma import cli
+
+    repo = tmp_path / "repo"
+    none = tmp_path / "none.json"
+    cfg, problems = config.load_config(repo, none)
+    assert problems == []
+    assert config.DEFAULTS["quota_stop"] == {}
+    assert cfg["quota_stop"] == {}
+
+    valid = {"claude": 1, "codex": 80, "agy": 85.5, "cursor": 100}
+    w(repo / ".lemma" / "config.json", {"quota_stop": valid})
+    cfg, problems = config.load_config(repo, none)
+    assert problems == []
+    assert cfg["quota_stop"] == valid
+
+    cfg = _layered(tmp_path, {"quota_stop": {"codex": 80}}, {"quota_stop": {"claude": 75}})
+    assert cfg["quota_stop"] == {"codex": 80, "claude": 75}
+    cfg = _layered(tmp_path, {"quota_stop": {"codex": 80}}, {"quota_stop": {"codex": 70}})
+    assert cfg["quota_stop"] == {"codex": 70}
+
+    user = tmp_path / "u.json"
+    for invalid in (
+        [],
+        "80",
+        80,
+        True,
+        None,
+        {"unknown": 80},
+        {"": 50},
+        {"codex": 0},
+        {"codex": -1},
+        {"codex": 101},
+        {"codex": 0.5},
+        {"codex": 100.1},
+        {"codex": True},
+        {"codex": False},
+        {"codex": "80"},
+        {"codex": None},
+        {"codex": [80]},
+    ):
+        w(user, {"quota_stop": invalid})
+        cfg, problems = config.load_config(None, user)
+        assert any("quota_stop" in p for p in problems), (invalid, problems)
+        assert cfg["quota_stop"] == {}
+
+    w(repo / ".lemma" / "config.json", {"quota_stop": {"codex": 0, "bogus": 80}})
+    draft = tmp_path / "draft.json"
+    w(draft, make_manifest(repo=str(repo)))
+    discovered = tmp_path / "discovered.json"
+    w(discovered, {})
+    out = tmp_path / "out.json"
+    assert cli.main(["lineup", "--draft", str(draft), "--out", str(out),
+                     "--discovered", str(discovered), "--no-quota"]) == 2
+    assert "quota_stop" in capsys.readouterr().err
+    assert not out.exists()
+

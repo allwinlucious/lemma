@@ -21,9 +21,11 @@ DEFAULTS = {
     "merge": "auto",
     "ponytail": True,
     "lead_reviews": False,
-    "limits": dict(DEFAULT_LIMITS),
+    "lead_writes": False,
+    "limits": dict(DEFAULT_LIMITS, max_reviewer_effort="high"),
     "efforts": {"trivial": "low", "routine": "medium", "high": "high"},
     "pin": {},
+    "quota_stop": {},
     "ban_models": [],
     "ban_families": [],
     "last_resort_clis": [],
@@ -56,7 +58,7 @@ def _validate(raw: dict, src: str, problems: list) -> dict:
                 out[key] = val
             else:
                 problems.append("%s: merge must be auto or manual" % src)
-        elif key in ("ponytail", "lead_reviews"):
+        elif key in ("ponytail", "lead_reviews", "lead_writes"):
             if isinstance(val, bool):
                 out[key] = val
             else:
@@ -76,6 +78,18 @@ def _validate(raw: dict, src: str, problems: list) -> dict:
                     problems.append("%s: %s: unknown CLI %r" % (src, key, name))
                 else:
                     out[key].append(name)
+        elif key == "quota_stop":
+            if not isinstance(val, dict):
+                problems.append("%s: quota_stop must be an object" % src)
+                continue
+            out[key] = {}
+            for cli, percent in val.items():
+                if cli not in CLIS:
+                    problems.append("%s: quota_stop: unknown CLI %r" % (src, cli))
+                elif type(percent) not in (int, float) or not 1 <= percent <= 100:
+                    problems.append("%s: quota_stop.%s must be a number in 1..100" % (src, cli))
+                else:
+                    out[key][cli] = percent
         elif key == "limits":
             if not isinstance(val, dict):
                 problems.append("%s: limits must be an object" % src)
@@ -84,6 +98,12 @@ def _validate(raw: dict, src: str, problems: list) -> dict:
             for k, v in val.items():
                 if k == "run_repairs":
                     logging.getLogger(__name__).warning("%s: limits.run_repairs is ignored", src)
+                elif k == "max_reviewer_effort":
+                    if v in EFFORTS:
+                        lim[k] = v
+                    else:
+                        problems.append("%s: limits.%s must be one of %s"
+                                        % (src, k, "|".join(EFFORTS)))
                 elif k not in DEFAULT_LIMITS:
                     problems.append("%s: unknown limits key %r" % (src, k))
                 elif not _is_int(v) or v < (0 if k == "verdict_retries" else 1):

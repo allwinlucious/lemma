@@ -1,9 +1,12 @@
-from lemma import lineup, manifest
-from lemma.adapters.base import ModelInfo
-from lemma.config import DEFAULTS
 import copy
+import json
+import re
 
 import pytest
+
+from lemma import config as config_mod, lineup, manifest
+from lemma.adapters.base import ModelInfo
+from lemma.config import DEFAULTS
 
 ALL = ["low", "medium", "high", "xhigh", "max"]
 LEAD = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
@@ -59,10 +62,11 @@ def test_effort_follows_risk_and_reviewers_one_step_up():
     avail = [model("gpt-6.2-astra", "codex", "gpt", efforts=["low", "medium", "high"]),
              model("claude-opus-5-5", "claude", "claude", efforts=ALL),
              model("gemini-4-neon", "agy", "gemini", efforts=["medium", "high"])]
+    uncapped = dict(DEFAULTS["limits"], max_reviewer_effort="xhigh")
     for risk, b, rev_claude in (("trivial", "low", "medium"), ("routine", "medium", "high"),
                                 ("high", "high", "xhigh")):
         r = lineup.propose([task(risk=risk)], LEAD, avail, SCORES,
-                           cfg(lead_reviews=True), yes)
+                           cfg(lead_reviews=True, limits=uncapped), yes)
         e = r["lineup"]["T1"]
         assert e["builder"][0]["effort"] == b
         assert e["reviewers"]["requirements_logic"][0]["effort"] == rev_claude
@@ -118,12 +122,12 @@ def test_fallbacks_keep_independence():
 
 def test_unscored_model_uses_pattern_tier_and_is_flagged():
     avail = AVAIL + [model("gemini-9-argon", "agy", "gemini", "strong")]
-    r = lineup.propose([task()], LEAD, avail, SCORES, cfg(), yes)
+    r = lineup.propose([task()], LEAD, avail, SCORES, cfg(lead_writes=True), yes)
     # tier strong -> 70 beats nothing scored higher than 80, so claude stays first
     assert r["lineup"]["T1"]["test_writer"][0]["model"] == "claude-opus-5-5"
     assert any("gemini-9-argon" in n and "unscored" in n for n in r["notes"])
     # with no scores at all the tier decides: strong (70) beats mid (55)
-    r = lineup.propose([task()], LEAD, AVAIL[:3], {"models": {}}, cfg(), yes)
+    r = lineup.propose([task()], LEAD, AVAIL[:3], {"models": {}}, cfg(lead_writes=True), yes)
     assert r["lineup"]["T1"]["builder"][0]["model"] == "claude-opus-5-5"
     assert [s["model"] for s in r["lineup"]["T1"]["test_writer"]] == ["gpt-6.2-astra",
                                                                       "gpt-6.2-sol"]
@@ -172,7 +176,7 @@ def test_high_risk_gets_full_panel():
 
 def test_pin_puts_model_first_when_independent():
     pin = {"reviewer": ["gemini-4-neon", "gpt-6.2-sol"], "builder": ["claude-opus-5-5"]}
-    r = lineup.propose([task()], LEAD, AVAIL, SCORES, cfg(pin=pin), yes)
+    r = lineup.propose([task()], LEAD, AVAIL, SCORES, cfg(lead_writes=True, pin=pin), yes)
     e = r["lineup"]["T1"]
     assert e["builder"][0]["model"] == "claude-opus-5-5"
     assert e["reviewers"]["tests_ci"][0]["model"] == "gemini-4-neon"
@@ -411,7 +415,7 @@ def test_last_resort_slots_follow_all_others_in_every_role(pin):
     # R3: every role's list, including _final; neither score nor a pin puts it first.
     avail = [AVAIL[0], AVAIL[2], AVAIL[3]]
     r = lineup.propose([task(risk="high")], LEAD, avail, SCORES,
-                       cfg(last_resort_clis=["codex"], pin=pin), yes)
+                       cfg(lead_writes=True, last_resort_clis=["codex"], pin=pin), yes)
     e = r["lineup"]["T1"]
     lists = [e["builder"], e["test_writer"], r["lineup"]["_final"]["test_writer"],
              *e["reviewers"].values()]
@@ -427,7 +431,7 @@ def test_builder_family_is_not_an_alternative_to_last_resort_reviewer():
     # model from the builder's family being available through agy.
     agy_author = model("claude-opus-5-5", "agy", "claude")
     r = lineup.propose([task()], LEAD, [AVAIL[2], agy_author, GROK], GROK_SCORES,
-                       cfg(last_resort_clis=["cursor"]), _real_can_enforce)
+                       cfg(lead_writes=True, last_resort_clis=["cursor"]), _real_can_enforce)
     assert r["degraded"] is False
     entry = r["lineup"]["T1"]
     assert entry["builder"][0]["family"] == "claude"
@@ -445,7 +449,7 @@ def test_last_resort_used_with_note_when_only_option():
         return _real_can_enforce(cli, role)
 
     r = lineup.propose([task(risk="high")], LEAD, [AVAIL[2], GROK], GROK_SCORES,
-                       cfg(last_resort_clis=["cursor"]), enforce)
+                       cfg(lead_writes=True, last_resort_clis=["cursor"]), enforce)
     for slots in r["lineup"]["T1"]["reviewers"].values():
         assert _ids(slots) == [("cursor", "grok-5")]
     assert "cursor used as last resort for reviewer" in r["notes"]
@@ -459,9 +463,182 @@ def test_quota_ordering_keeps_last_resort_last():
     lead = {"cli": "codex", "model": "gpt-6.2-astra", "effort": "high", "family": "gpt"}
     avail = [AVAIL[0], AVAIL[2], model("claude-opus-5-5", "agy", "claude")]
     r = lineup.propose([task(risk="high")], lead, avail, SCORES,
-                       cfg(last_resort_clis=["agy"]), _real_can_enforce,
+                       cfg(lead_writes=True, last_resort_clis=["agy"]), _real_can_enforce,
                        quota=_review_quota(1, 100))
     for slots in r["lineup"]["T1"]["reviewers"].values():
         assert _ids(slots) == [
             ("claude", "claude-opus-5-5"), ("agy", "claude-opus-5-5")]
     assert "agy used as last resort for reviewer" not in r["notes"]
+
+
+# --- lead writer reserve (R1) and reviewer effort cap (R2) ---
+
+LEAD_WRITER_NOTE = "lead CLI used as writer: no other CLI can write"
+
+
+def test_lead_cli_not_writer_when_other_cli_can_write():
+    """R1: Lead CLI never fills builder/fixer, test_writer, or _final.test_writer when another CLI can."""
+    avail = [model("gpt-6.2-astra", "codex", "gpt"),
+             model("claude-opus-5-5", "claude", "claude"),
+             model("gemini-4-neon", "agy", "gemini"),
+             GROK]
+    scores = {"models": {"claude-opus-5.5": row(99), "gpt-6.2-astra": row(60),
+                         "gemini-4-neon": row(70), "grok-5": row(50)}}
+    pin = {"builder": ["claude-opus-5-5"], "test_writer": ["claude-opus-5-5"]}
+
+    # Even with top score, pins on the lead CLI, and the only independent writer in last_resort_clis:
+    r = lineup.propose([task(risk="high")], LEAD, avail, scores,
+                       cfg(last_resort_clis=["cursor"], pin=pin), _real_can_enforce)
+    e = r["lineup"]["T1"]
+    assert _ids(e["builder"]) == [("codex", "gpt-6.2-astra")]
+    assert _ids(e["test_writer"]) == [("cursor", "grok-5")]
+    assert _ids(r["lineup"]["_final"]["test_writer"]) == [
+        ("codex", "gpt-6.2-astra"), ("cursor", "grok-5")]
+    for slots in (e["builder"], e["test_writer"], r["lineup"]["_final"]["test_writer"]):
+        assert all(s["cli"] != LEAD["cli"] for s in slots)
+    assert LEAD_WRITER_NOTE not in r["notes"]
+
+    # When multiple non-lead CLIs can write, lead CLI is absent from fallbacks too.
+    r_multi = lineup.propose([task()], LEAD, avail, scores, cfg(), yes)
+    e_multi = r_multi["lineup"]["T1"]
+    for slots in (e_multi["builder"], e_multi["test_writer"],
+                  r_multi["lineup"]["_final"]["test_writer"]):
+        assert all(s["cli"] != LEAD["cli"] for s in slots)
+    assert LEAD_WRITER_NOTE not in r_multi["notes"]
+
+
+def test_lead_cli_writer_only_as_last_option_with_note():
+    """R1: Lead CLI is used for a writer slot only when no other CLI can fill it under family rules, with note."""
+    # Codex builds (gpt), agy is read-only, so only lead CLI (claude) can write tests independently.
+    r = lineup.propose([task(risk="high")], LEAD, AVAIL, SCORES, cfg(), _real_can_enforce)
+    e = r["lineup"]["T1"]
+    assert r["degraded"] is False
+    assert [s["cli"] for s in e["builder"]] == ["codex", "codex"]
+    assert _ids(e["test_writer"]) == [("claude", "claude-opus-5-5")]
+    assert [s["cli"] for s in r["lineup"]["_final"]["test_writer"]] == ["codex", "codex"]
+    assert LEAD_WRITER_NOTE in r["notes"]
+
+    # When no other CLI can enforce edit roles at all, lead CLI fills every writer slot with the note.
+    r_solo_writer = lineup.propose([task()], LEAD, [AVAIL[2], AVAIL[3]], SCORES,
+                                   cfg(), _real_can_enforce)
+    e_solo = r_solo_writer["lineup"]["T1"]
+    assert r_solo_writer["degraded"] is True
+    for slots in (e_solo["builder"], e_solo["test_writer"],
+                  r_solo_writer["lineup"]["_final"]["test_writer"]):
+        assert _ids(slots) == [("claude", "claude-opus-5-5")]
+    assert r_solo_writer["notes"].count(LEAD_WRITER_NOTE) == 1
+
+
+def test_lead_writes_config_restores_old_order(tmp_path):
+    """R1: Config lead_writes (user or repo, default false) restores normal score/pin writer ordering."""
+    assert DEFAULTS.get("lead_writes") is False
+    user = tmp_path / "user.json"
+    repo = tmp_path / "repo"
+    repo_cfg = repo / ".lemma" / "config.json"
+    repo_cfg.parent.mkdir(parents=True)
+
+    loaded, problems = config_mod.load_config(repo, user)
+    assert problems == [] and loaded["lead_writes"] is False
+
+    for bad in ("true", 1, None):
+        user.write_text(json.dumps({"lead_writes": bad}), encoding="utf-8")
+        loaded, problems = config_mod.load_config(None, user)
+        assert any("lead_writes" in p for p in problems)
+        assert loaded["lead_writes"] is False
+
+    # User config enables lead_writes; repo config can override either way.
+    user.write_text(json.dumps({"lead_writes": False}), encoding="utf-8")
+    repo_cfg.write_text(json.dumps({"lead_writes": True}), encoding="utf-8")
+    cfg_on, problems = config_mod.load_config(repo, user)
+    assert problems == [] and cfg_on["lead_writes"] is True
+
+    user.write_text(json.dumps({"lead_writes": True}), encoding="utf-8")
+    repo_cfg.write_text(json.dumps({"lead_writes": False}), encoding="utf-8")
+    cfg_off, problems = config_mod.load_config(repo, user)
+    assert problems == [] and cfg_off["lead_writes"] is False
+
+    top_claude = {"models": {**SCORES["models"], "claude-opus-5.5": row(95)}}
+    r_off = lineup.propose([task()], LEAD, AVAIL, top_claude, cfg_off, yes)
+    assert r_off["lineup"]["T1"]["builder"][0]["cli"] == "codex"
+
+    r_on = lineup.propose([task()], LEAD, AVAIL, top_claude, cfg_on, yes)
+    assert _ids(r_on["lineup"]["T1"]["builder"]) == [("claude", "claude-opus-5-5")]
+    assert LEAD_WRITER_NOTE not in r_on["notes"]
+
+    # Standard SCORES (codex 90 > claude 80 > agy 70): claude returns ahead of agy on test_writer.
+    r_order = lineup.propose([task()], LEAD, AVAIL, SCORES, cfg_on, yes)
+    assert _ids(r_order["lineup"]["T1"]["test_writer"]) == [
+        ("claude", "claude-opus-5-5"), ("agy", "gemini-4-neon")]
+    assert LEAD_WRITER_NOTE not in r_order["notes"]
+
+
+def test_reviewer_effort_capped_at_high_by_default():
+    """R2: Default limits.max_reviewer_effort ('high') caps reviewer and blind_reviewer slots."""
+    assert DEFAULTS["limits"].get("max_reviewer_effort") == "high"
+    avail = [AVAIL[0], AVAIL[3], GROK]
+
+    for risk, expected_builder, expected_reviewer in (
+        ("trivial", "low", "medium"),
+        ("routine", "medium", "high"),
+        ("high", "high", "high"),
+    ):
+        r = lineup.propose([task(risk=risk)], LEAD, avail, GROK_SCORES,
+                           cfg(pin={"builder": ["gpt-6.2-astra"]}), yes)
+        e = r["lineup"]["T1"]
+        assert e["builder"][0]["effort"] == expected_builder
+        for persona, slots in e["reviewers"].items():
+            assert all(s["effort"] == expected_reviewer for s in slots), (risk, persona, slots)
+        assert r["notes"] == []
+    assert "robustness_blind" in r["lineup"]["T1"]["reviewers"]
+
+
+def test_reviewer_effort_cap_configurable_and_pin_lowered_with_note():
+    """R2: limits.max_reviewer_effort is configurable; pins or overrides above it are lowered with a note."""
+    avail = [AVAIL[0], AVAIL[3], GROK]
+    base_pin = {"builder": ["gpt-6.2-astra"]}
+
+    # Raising max_reviewer_effort to xhigh lets high-risk reviewers step up to xhigh.
+    r_xhigh = lineup.propose(
+        [task(risk="high")], LEAD, avail, GROK_SCORES,
+        cfg(pin=base_pin, limits=dict(DEFAULTS["limits"], max_reviewer_effort="xhigh")), yes)
+    for persona, slots in r_xhigh["lineup"]["T1"]["reviewers"].items():
+        assert all(s["effort"] == "xhigh" for s in slots), persona
+    assert r_xhigh["notes"] == []
+
+    # Lowering max_reviewer_effort to medium caps reviewer and blind_reviewer slots, and lowers
+    # an explicit -xhigh pin to medium with a lineup note while keeping the pinned model first.
+    pinned_above = dict(base_pin, reviewer=["gemini-4-neon-xhigh"],
+                        blind_reviewer=["gemini-4-neon-xhigh"])
+    r_pin_ok = lineup.propose(
+        [task(risk="routine")], LEAD, avail, GROK_SCORES,
+        cfg(pin=pinned_above, limits=dict(DEFAULTS["limits"], max_reviewer_effort="xhigh")), yes)
+    for persona, slots in r_pin_ok["lineup"]["T1"]["reviewers"].items():
+        assert (slots[0]["model"], slots[0]["effort"]) == ("gemini-4-neon", "xhigh"), persona
+        assert (slots[1]["model"], slots[1]["effort"]) == ("grok-5", "high"), persona
+    assert r_pin_ok["notes"] == []
+
+    r_pin = lineup.propose(
+        [task(risk="high")], LEAD, avail, GROK_SCORES,
+        cfg(pin=pinned_above, limits=dict(DEFAULTS["limits"], max_reviewer_effort="medium")), yes)
+    e_pin = r_pin["lineup"]["T1"]
+    assert e_pin["builder"][0]["effort"] == "high"
+    assert e_pin["test_writer"][0]["effort"] == "high"
+    for persona, slots in e_pin["reviewers"].items():
+        assert slots[0]["model"] == "gemini-4-neon", persona
+        assert all(s["effort"] == "medium" for s in slots), (persona, slots)
+    assert r_pin["notes"]
+    assert not any("not available" in n or "ignored" in n for n in r_pin["notes"]), r_pin["notes"]
+    assert any("medium" in n and re.search(r"effort|cap|lower|max_reviewer_effort", n, re.I)
+               for n in r_pin["notes"]), r_pin["notes"]
+
+    # A risk-effort override above max_reviewer_effort keeps writers at xhigh but lowers reviewers with a note.
+    r_override = lineup.propose(
+        [task(risk="high")], LEAD, avail, GROK_SCORES,
+        cfg(pin=base_pin, efforts={"trivial": "low", "routine": "medium", "high": "xhigh"}), yes)
+    e_ov = r_override["lineup"]["T1"]
+    assert e_ov["builder"][0]["effort"] == "xhigh"
+    assert e_ov["test_writer"][0]["effort"] == "xhigh"
+    for persona, slots in e_ov["reviewers"].items():
+        assert all(s["effort"] == "high" for s in slots), (persona, slots)
+    assert any("high" in n and re.search(r"effort|cap|lower|max_reviewer_effort", n, re.I)
+               for n in r_override["notes"]), r_override["notes"]

@@ -44,7 +44,8 @@ def test_cursor_lineup_selects_bare_id_for_medium(fake_path, make_manifest, repo
     claude = get_adapter("claude").make_model("opus", "opus", [builder_effort])
     codex = get_adapter("codex").make_model("gpt-6.2-astra", "gpt-6.2-astra", ["high"])
     found.update(claude=(info, [claude]), codex=(info, [codex]))
-    config = dict(DEFAULTS, pin={"builder": ["opus"], "reviewer": ["gpt-5.2"]})
+    config = dict(DEFAULTS, lead_writes=True,
+                  pin={"builder": ["opus"], "reviewer": ["gpt-5.2"]})
     result = lineup.propose(run["tasks"], run["lead"], cursor_models + [claude, codex], {}, config,
                             lambda cli, role: get_adapter(cli).can_enforce(role),
                             quota=quota.read_quota(None, ["cursor"]))
@@ -93,7 +94,8 @@ def test_explicit_medium_variant_wins_over_bare_id(fake_path, make_manifest, rep
     model.has_bare = True
     claude = get_adapter("claude").make_model("opus", "opus", ["low"])
     codex = get_adapter("codex").make_model("gpt-6.2-astra", "gpt-6.2-astra", ["high"])
-    config = dict(DEFAULTS, pin={"builder": ["opus"], "reviewer": ["gpt-5.2"]})
+    config = dict(DEFAULTS, lead_writes=True,
+                  pin={"builder": ["opus"], "reviewer": ["gpt-5.2"]})
     result = lineup.propose(run["tasks"], run["lead"], [model, claude, codex], {}, config,
                             lambda cli, role: get_adapter(cli).can_enforce(role),
                             quota=quota.read_quota(None, ["cursor"]))

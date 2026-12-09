@@ -3,16 +3,21 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import shutil
 import tempfile
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 from . import NAME, gitops
 from .adapters.base import GOLDFISH_TMP, RunResult, RunStatus
+from .config import load_config
 from .envpolicy import check_env_with_notice
 from .manifest import limits
 from .prompts import persona_text, render
+from .quota import read_quota, stop_note
 from .slots import SlotsExhausted, UnavailableKey, call_with_fallback
 from .verdict import panel_decision, parse_verdict
 
@@ -99,16 +104,20 @@ def _remove_check_tree(tmp: Path) -> str:
 
 
 class TaskPipeline:
-    def __init__(self, manifest: dict, store, sup, run_dir: Path, backoff_s: float = 30.0):
+    def __init__(self, manifest: dict, store, sup, run_dir: Path, backoff_s: float = 30.0,
+                 clock=datetime.now, sleep=time.sleep):
         self.m = manifest
         self.store = store
         self.sup = sup
         self.run_dir = Path(run_dir)
         self.backoff_s = backoff_s
+        self.clock, self.sleep = clock, sleep
         self.limits = limits(manifest)
         self.timeout = int(self.limits["goldfish_timeout_s"])
         p = paths(manifest)
         self.repo, self.run_branch, self.run_wt = p["repo"], p["run_branch"], p["run_wt"]
+        config, _ = load_config(self.repo)
+        self.quota_stop = config["quota_stop"]
 
     # --- goldfish calls ----------------------------------------------------
 
@@ -161,13 +170,63 @@ class TaskPipeline:
             st.setdefault("unavailable", []).append(key)
             self.store.save(st)
 
+        def note(message):
+            st = self.store.load()
+            e = entry(st)
+            e.setdefault("notes", []).append(message)
+            self.store.save(st)
+            self.store.log(task_id, message)
+
+        def before_launch(slot):
+            cli = slot["cli"]
+            if cli not in self.quota_stop:
+                return True
+            message = stop_note(cli, read_quota(self.sup, [cli]).get(cli, {}), self.quota_stop)
+            if message:
+                note(message)
+            return not message
+
         unavailable = {tuple(key) for key in self.store.load().get("unavailable", [])}
-        res, slot = call_with_fallback(self.sup, role, persona, slots, cwd, prompt, self.timeout,
-                                       excluded, self.backoff_s, record=record,
-                                       log=lambda m: self.store.log(task_id, m),
-                                       before_retry=before_retry, read_dirs=read_dirs,
-                                       unavailable=unavailable, on_unavailable=persist_unavailable,
-                                       log_dir=self.run_dir / "tasks" / task_id)
+        for attempt in (0, 1):
+            previously_unavailable = set(unavailable)
+            try:
+                res, slot = call_with_fallback(
+                    self.sup, role, persona, slots, cwd, prompt, self.timeout,
+                    excluded, self.backoff_s, record=record,
+                    log=lambda m: self.store.log(task_id, m),
+                    before_retry=before_retry, read_dirs=read_dirs,
+                    unavailable=unavailable, on_unavailable=persist_unavailable,
+                    log_dir=self.run_dir / "tasks" / task_id,
+                    clock=self.clock, sleep=self.sleep, before_launch=before_launch)
+                break
+            except SlotsExhausted as exc:
+                if attempt or not exc.resets:
+                    raise
+                reset, cli = min(exc.resets)
+                until = reset + timedelta(seconds=60)
+                seconds = max(0, (until - self.clock()).total_seconds())
+                st = self.store.load()
+                e = entry(st)
+                spent = e.get("quota_wait_s", 0)
+                if spent + seconds > self.limits["max_quota_wait_min"] * 60:
+                    raise
+                # A resume during sleep must see the reserved budget and the eligible slots.
+                e["quota_wait_s"] = spent + seconds
+                unavailable = previously_unavailable
+                st["unavailable"] = sorted(unavailable, key=lambda k: (k[0], k[1] or ""))
+                self.store.save(st)
+                note("waiting for %s quota until %s" % (cli, until.strftime("%H:%M")))
+                remaining = seconds
+                while remaining > 0:
+                    if self.sup._closed:
+                        raise RuntimeError("supervisor is shutting down")
+                    delay = min(1, remaining)
+                    self.sleep(delay)
+                    remaining -= delay
+                if self.sup._closed:
+                    raise RuntimeError("supervisor is shutting down")
+                if before_retry is not None:
+                    before_retry()
         st = self.store.load()
         e = entry(st)
         e["slots"] = dict(e.get("slots") or {}, **{key: slot})
@@ -201,6 +260,10 @@ class TaskPipeline:
                     raise _TaskFailed(message) from exc
                 return False, message
             env, notice = check_env_with_notice(tmp)
+            env.setdefault(
+                "COMPOSE_PROJECT_NAME",
+                re.sub(r"[^a-z0-9_-]", "-", "%s-%s-%s" % (
+                    NAME, self.m["run_id"].lower(), task_id.lower())))
             if notice:
                 self.store.log(task_id, notice)
             for c in self.m["checks"]:
