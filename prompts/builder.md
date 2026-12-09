@@ -16,6 +16,7 @@ $acceptance_files
 4. Before writing the submission, self-review your diff for completeness against every requirement. Remove leftover debug code and unrelated changes, and rerun checks affected by corrections. List honest concerns, blocked work and unverified results under `## Not done`; do not present uncertainty as completion.
 
 ## Rules
+- Keep `.lemma-notes.md` at the worktree root up to date while you work: what is done, what is next, and any decisions made, so another agent can take over. Do not commit this file.
 - Never weaken, skip, delete or edit the acceptance tests. If one looks wrong, leave it as it is and explain why under `## Not done`. Reviewers treat any change to them as a red flag.
 - Never remove, skip or weaken a CI stage or check. Do not add lint suppressions without a reason.
 - Stay inside the task: do not change unrelated code. Do not commit; do not push.

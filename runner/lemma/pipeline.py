@@ -22,8 +22,9 @@ from .slots import SlotsExhausted, UnavailableKey, call_with_fallback
 from .verdict import panel_decision, parse_verdict
 
 SUBMISSION = ".%s-submission.md" % NAME
+NOTES = ".%s-notes.md" % NAME
 # never committed: Lemma's own files, the edit roles' TMPDIR and Claude Code's write log
-EXCLUDE = [SUBMISSION, ".%s-prompt.md" % NAME, ".%s-tmp/" % NAME, ".claude/.cc-writes"]
+EXCLUDE = [SUBMISSION, NOTES, ".%s-prompt.md" % NAME, ".%s-tmp/" % NAME, ".claude/.cc-writes"]
 BLIND = "robustness_blind"
 FINAL = "_final"  # lineup key and call_slot task_id of the final integration gate
 EDIT_ROLES = ("test_writer", "builder", "fixer")  # roles that change the task worktree
@@ -131,8 +132,8 @@ class TaskPipeline:
         once at once. A second failure, AUTH_ERROR, UNAVAILABLE or a CLI that cannot
         start moves on. Model and CLI quota exclusions are saved across resumes.
         In the task worktree (or the run worktree, for the final gate) an edit role's retry
-        or fallback starts from the commit seen before the call, so a failed attempt's
-        partial edits never reach a commit.
+        or fallback starts from the commit seen before the call, except after a usage
+        limit: the next attempt in that chain continues the partial work.
         Every move to a fallback slot is appended to the task state as `swaps`.
         """
         key = role if persona is None else "%s:%s" % (role, persona)
@@ -152,9 +153,19 @@ class TaskPipeline:
         if role in EDIT_ROLES and Path(cwd) in (task_wt(self.m, task_id), self.run_wt):
             reset_to = gitops.head(cwd, "HEAD")
 
-            def before_retry():
+            def before_retry(failed=None):
+                if failed is not None and failed["reason"] == RunStatus.RATE_LIMITED.value:
+                    previous = failed["from"]
+                    return prompt.rstrip("\n") + (
+                        "\n\n## Handoff\n"
+                        "A previous agent (%s %s) hit its usage limit mid-task. Its partial "
+                        "work is in the working tree (see git status / git diff HEAD) and its "
+                        "progress notes are in %s if present. Continue from that work; "
+                        "redo a part only if it is wrong."
+                        % (previous["cli"], previous["model"], NOTES))
                 gitops.git(cwd, "reset", "-q", "--hard", reset_to)
                 gitops.git(cwd, "clean", "-fdq")
+                return prompt
 
         def entry(st: dict) -> dict:  # FINAL is not a task: its slots live under state["final"]
             return st["final"] if task_id == FINAL else st["tasks"][task_id]
@@ -227,6 +238,9 @@ class TaskPipeline:
                     raise RuntimeError("supervisor is shutting down")
                 if before_retry is not None:
                     before_retry()
+            finally:
+                if role in EDIT_ROLES:
+                    (Path(cwd) / NOTES).unlink(missing_ok=True)
         st = self.store.load()
         e = entry(st)
         e["slots"] = dict(e.get("slots") or {}, **{key: slot})
