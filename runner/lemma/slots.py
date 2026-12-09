@@ -63,7 +63,7 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
                        read_dirs: Sequence[Path] = (), unavailable: Optional[set] = None,
                        log_dir: Optional[Path] = None,
                        on_unavailable: Optional[Callable[[UnavailableKey], None]] = None,
-                       clock: Callable[[], datetime] = datetime.now,
+                       clock: Optional[Callable[[], datetime]] = None,
                        sleep: Callable[[float], None] = time.sleep,
                        before_launch: Optional[Callable[[dict], bool]] = None,
                        ) -> Tuple[RunResult, dict]:
@@ -79,6 +79,7 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
     a read-only role may read (adapter.run). before_launch(slot) can reject each launch.
     SlotsExhausted carries reset times only when all attempted slots were rate-limited.
     """
+    clock = datetime.now if clock is None else clock
     key = role if persona is None else "%s:%s" % (role, persona)
     say = log or (lambda m: None)
     tried = False
