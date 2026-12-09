@@ -51,6 +51,13 @@ def task_wt(manifest: dict, task_id: str) -> Path:
     return Path(manifest["repo"]) / ("." + NAME) / "worktrees" / manifest["run_id"] / task_id
 
 
+def commit_writer(wt: Path, start_head: str, message: str) -> None:
+    # Apply EXCLUDE to the writer's own commits as well as its uncommitted edits.
+    if gitops.head(wt, "HEAD") != start_head:
+        gitops.git(wt, "reset", "--soft", start_head)
+    gitops.commit_all(wt, message, EXCLUDE)
+
+
 def _bullets(items: List[str]) -> str:
     return "\n".join("- %s" % i for i in items) or "(none)"
 
@@ -359,7 +366,7 @@ class TaskPipeline:
                                    builders[0]["family"])
         if (wt / SUBMISSION).exists():  # a stray report from the test writer is not the builder's
             (wt / SUBMISSION).unlink()
-        gitops.commit_all(wt, "%s(%s): tests" % (NAME, tid), EXCLUDE)
+        commit_writer(wt, base, "%s(%s): tests" % (NAME, tid))
         acc = gitops.changed_files(wt, base, "HEAD")
         acc_blobs = {f: self._blob(wt, f) for f in acc}
         self.store.set_task(tid, acceptance_files=acc)
@@ -374,11 +381,12 @@ class TaskPipeline:
         self.store.set_task(tid, state="building")
         coding = dict(common, acceptance_files=_bullets(acc), submission_path=SUBMISSION,
                       ponytail=bool(self.m.get("ponytail")))
+        writer_head = gitops.head(wt, "HEAD")
         _, author = self.call_slot(tid, "builder", None, builders, wt, render("builder", **coding),
                                    writer["family"])
         authors = {author["family"]}  # every builder/fixer family: no reviewer may share one
         submission = self._take_submission(wt, tdir, 0)
-        gitops.commit_all(wt, "%s(%s): build" % (NAME, tid), EXCLUDE)
+        commit_writer(wt, writer_head, "%s(%s): build" % (NAME, tid))
 
         rounds = rebases = 0
         while True:
@@ -403,12 +411,13 @@ class TaskPipeline:
             rounds += 1
             self.store.set_task(tid, state="fixing", rounds=rounds)
             fix_slots = [author] + [s for s in builders if s != author]
+            writer_head = gitops.head(wt, "HEAD")
             _, author = self.call_slot(tid, "fixer", None, fix_slots, wt,
                                        render("fixer", findings=findings, **coding),
                                        writer["family"])
             authors.add(author["family"])
             submission = self._take_submission(wt, tdir, rounds)
-            gitops.commit_all(wt, "%s(%s): fix %d" % (NAME, tid, rounds), EXCLUDE)
+            commit_writer(wt, writer_head, "%s(%s): fix %d" % (NAME, tid, rounds))
 
     def _review(self, task, lineup, wt, tdir, tag, base, acc_blobs, submission, authors,
                 common) -> Tuple[str, str]:

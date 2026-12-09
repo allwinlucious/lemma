@@ -200,6 +200,18 @@ def test_builder_self_commit_and_untracked_files_are_captured(make_manifest, rep
     assert (r.run_dir / "tasks" / "T1" / "submission-0.md").read_text() == "built it\n"
 
 
+def test_builder_self_committed_submission_stays_out_of_history(make_manifest, repo, fake_path,
+                                                                monkeypatch):
+    step = build(commit=True)
+    # Override info/exclude so the fake builder's git add -A includes its submission.
+    step["write"][".gitignore"] = "!.lemma-submission.md\n"
+    r = Run(make_manifest, repo, fake_path, monkeypatch, [tw(), step, review("APPROVE")])
+    assert r.execute() == "merged"
+    assert r.show("feature.txt") == "ok"
+    assert gitops.git(repo, "log", "--full-history", "--format=%H", r.run_branch,
+                      "--", ".lemma-submission.md") == ""
+
+
 def test_submission_never_committed(make_manifest, repo, fake_path, monkeypatch):
     fix = {"cli": "codex", "commit": True,
            "write": {"x.txt": "x\n", ".lemma-submission.md": "fixed it\n"}, "stdout": "fixed"}
