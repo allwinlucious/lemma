@@ -42,6 +42,10 @@ The built-in review personas cover security, regression, tests, robustness, perf
 
 Code, blind and plan reviewers (including fallbacks) exclude the lead's CLI, reserved for the orchestrator; set `"lead_reviews": true` in config to opt in (default false). Lead goldfish are unchanged.
 
+Writers (including builder/fixer fallbacks and the final test writer) also reserve the lead's CLI: it is used only when no other CLI can fill the slot under the family rules, with the note `lead CLI used as writer: no other CLI can write`. This takes precedence over pins and `last_resort_clis`. Set `"lead_writes": true` in user or repo config to restore the usual writer ordering (default false).
+
+Reviewer and blind-reviewer efforts, including fallbacks and the step above the builder, are capped by `limits.max_reviewer_effort` (default `"high"`). Valid caps are `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. Reviewer pins can request an effort with a suffix such as `model-xhigh`; pins and risk-effort overrides above the cap are lowered with a lineup note. Models offering only efforts above the cap cannot review. Configure these settings in `.lemma/config.json` or your user config (`$XDG_CONFIG_HOME/lemma/config.json`, default `~/.config/lemma/config.json`); repo values override user values.
+
 For each slot, `last_resort_clis` moves eligible models from the listed CLIs behind other eligible models, even if a listed model is pinned. To use Cursor as a last resort, put this in `.lemma/config.json`:
 
 ```json
