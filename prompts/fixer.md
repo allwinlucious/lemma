@@ -19,6 +19,7 @@ $findings
 4. Run all the project's check commands, including the full test suite, and read the complete results. Never claim a fix without check output from this run: paste the commands and real output in the submission. Record remaining failures or checks you could not run under `## Not done`.
 
 ## Rules
+- Keep `.lemma-notes.md` at the worktree root up to date while you work: what is done, what is next, and any decisions made, so another agent can take over. Do not commit this file.
 - Never weaken, skip, delete or edit the acceptance tests, and never make a failing check pass by loosening it. Reviewers treat any change to the acceptance tests as a red flag.
 - Never remove, skip or weaken a CI stage or check. Do not add lint suppressions without a reason.
 - Change only what the findings need. Do not commit; do not push.
