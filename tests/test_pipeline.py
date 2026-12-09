@@ -630,25 +630,26 @@ def test_check_env_sets_compose_project_name(make_manifest, repo, fake_path, mon
     from lemma.scheduler import Scheduler
 
     monkeypatch.delenv("COMPOSE_PROJECT_NAME", raising=False)
-    gitops.git(repo, "checkout", "-q", "-b", "other")
 
     def run_for(run_id, seen_file):
         tid = "T1.Sub_2"
         task = {"id": tid, "title": "first", "depends_on": [], "requirements": ["R1"],
                 "risk": "routine", "brief": "make feature.txt say ok", "test_spec": "spec",
                 "panel": ["requirements_logic"]}
-        lu = {"test_writer": [CLAUDE], "builder": [CODEX],
-              "reviewers": {"requirements_logic": [CLAUDE]}}
+        lu = {"test_writer": [CODEX], "builder": [CODEX],
+              "reviewers": {"requirements_logic": [AGY_REV]}}
         cmd = ("%s -c 'import os,sys; open(sys.argv[1],\"a\").write("
                "os.environ.get(\"COMPOSE_PROJECT_NAME\",\"<missing>\")+\"\\n\")' '%s'"
                " && sh tests/acc.sh" % (shlex.quote(sys.executable), seen_file))
         manifest = make_manifest(
             repo=str(repo), run_id=run_id, checks=[{"name": "acc", "cmd": cmd}],
+            degraded=True, merge="manual",  # keep the base unchanged for the second run
             tasks=[task], lineup={tid: lu, "_final": {"test_writer": [CODEX]}},
         )
         final_step = {"cli": "codex", "write": {"tests/test_final_%s.py" % run_id[:8]: "x = 1\n"},
                       "stdout": "integration"}
-        env = fake_path([tw(), build(), review("APPROVE"), final_step])
+        env = fake_path([dict(tw(), cli="codex"), build(), dict(review("APPROVE"), cli="agy"),
+                         final_step])
         for k, v in env.items():
             monkeypatch.setenv(k, v)
         run_dir = tmp_path / ("rd-" + run_id)
@@ -680,11 +681,17 @@ def test_user_compose_project_name_kept(make_manifest, repo, fake_path, monkeypa
            "os.environ.get(\"COMPOSE_PROJECT_NAME\",\"<missing>\")+\"\\n\")' '%s'"
            " && sh tests/acc.sh" % (shlex.quote(sys.executable), seen))
 
+    def run_for(run_id):
+        run = Run(make_manifest, repo, fake_path, monkeypatch,
+                  [dict(tw(), cli="codex"), build(), dict(review("APPROVE"), cli="agy")],
+                  lineup={"test_writer": [CODEX], "builder": [CODEX],
+                          "reviewers": {"requirements_logic": [AGY_REV]}},
+                  extra={"run_id": run_id, "degraded": True})
+        run.m["checks"] = [{"name": "acc", "cmd": cmd}]
+        assert run.execute() == "merged"
+
     monkeypatch.setenv("COMPOSE_PROJECT_NAME", "Custom_User.Project")
-    r_user = Run(make_manifest, repo, fake_path, monkeypatch,
-                 [tw(), build(), review("APPROVE")],
-                 extra={"run_id": "20261208-UserKeep", "checks": [{"name": "acc", "cmd": cmd}]})
-    assert r_user.execute() == "merged"
+    run_for("20261208-UserKeep")
     assert seen.read_text(encoding="utf-8").splitlines() == [
         "Custom_User.Project",
         "Custom_User.Project",
@@ -692,11 +699,7 @@ def test_user_compose_project_name_kept(make_manifest, repo, fake_path, monkeypa
 
     seen.unlink()
     monkeypatch.delenv("COMPOSE_PROJECT_NAME", raising=False)
-    r_default = Run(make_manifest, repo, fake_path, monkeypatch,
-                    [tw(), build(), review("APPROVE")],
-                    extra={"run_id": "20261208-DefaultName",
-                           "checks": [{"name": "acc", "cmd": cmd}]})
-    assert r_default.execute() == "merged"
+    run_for("20261208-DefaultName")
     assert seen.read_text(encoding="utf-8").splitlines() == [
         "lemma-20261208-defaultname-t1",
         "lemma-20261208-defaultname-t1",
