@@ -13,7 +13,7 @@ PERSONAS = ("requirements_logic", "regression", "robustness_blind", "security",
 SLOT_KEYS = ("cli", "model", "effort", "family")
 CLIS = ("claude", "codex", "agy", "cursor")
 DEFAULT_LIMITS = {"task_rounds": 2, "verdict_retries": 1,
-                  "goldfish_timeout_s": 1800}
+                  "goldfish_timeout_s": 1800, "max_quota_wait_min": 360}
 
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")

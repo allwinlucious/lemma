@@ -11,7 +11,7 @@ from typing import Callable, Dict, List, Optional
 
 from lemma.adapters.base import ModelInfo
 from lemma.config import EFFORTS, RISKS
-from lemma.quota import CREDIT_DENIAL, group_for
+from lemma.quota import CREDIT_DENIAL, group_for, stop_note
 from lemma.scores import load_weights, normalize, resolve, role_score
 
 PANELS = {"trivial": ["requirements_logic"],
@@ -98,7 +98,11 @@ class _Proposer:
         claude_error = self.quota.get("claude", {}).get("error", "")
         usable = []
         for m in sorted(available, key=lambda m: (m.cli, m.id)):
-            if m.cli == "claude" and CREDIT_DENIAL in claude_error.lower():
+            stopped = stop_note(m.cli, self.quota.get(m.cli, {}),
+                                config.get("quota_stop", {}))
+            if stopped:
+                self.note(stopped)
+            elif m.cli == "claude" and CREDIT_DENIAL in claude_error.lower():
                 self.note("%s (%s): unusable, %s" % (m.id, m.cli, CREDIT_DENIAL))
             elif not m.family:
                 self.note("%s (%s): unknown family, not used" % (m.id, m.cli))

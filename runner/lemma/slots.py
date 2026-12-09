@@ -18,18 +18,19 @@ UnavailableKey = Tuple[str, Optional[str]]
 
 
 class SlotsExhausted(Exception):
-    def __init__(self, role: str, reason: Optional[str] = None):
+    def __init__(self, role: str, reason: Optional[str] = None, resets=()):
         super().__init__("failed to run %s: %s" % (role, reason) if reason else
                          "no independent model available for %s" % role)
         self.role = role
         self.reason = reason
+        self.resets = resets
 
 
-def distant_reset(text: str, timeout_s: int, now: datetime) -> bool:
+def reset_time(text: str, now: datetime) -> Optional[datetime]:
     match = re.search(r"try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th)?, (\d{4}) )?"
                       r"(1[0-2]|0?[1-9]):([0-5]\d) (AM|PM)\b", text, re.I)
     if not match:
-        return False
+        return None
     month, day, year, hour, minute, period = match.groups()
     hour = int(hour) % 12 + (12 if period.upper() == "PM" else 0)
     reset = now.replace(hour=hour, minute=int(minute), second=0, microsecond=0)
@@ -38,10 +39,15 @@ def distant_reset(text: str, timeout_s: int, now: datetime) -> bool:
             reset = reset.replace(year=int(year), month=_MONTHS.index(month.lower()) + 1,
                                   day=int(day))
         except ValueError:
-            return False
+            return None
     elif reset < now.replace(second=0, microsecond=0):
         reset += timedelta(days=1)
-    return (reset - now).total_seconds() > timeout_s
+    return reset
+
+
+def distant_reset(text: str, timeout_s: int, now: datetime) -> bool:
+    reset = reset_time(text, now)
+    return reset is not None and (reset - now).total_seconds() > timeout_s
 
 
 def slot_name(slot: dict) -> str:
@@ -57,6 +63,9 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
                        read_dirs: Sequence[Path] = (), unavailable: Optional[set] = None,
                        log_dir: Optional[Path] = None,
                        on_unavailable: Optional[Callable[[UnavailableKey], None]] = None,
+                       clock: Callable[[], datetime] = datetime.now,
+                       sleep: Callable[[float], None] = time.sleep,
+                       before_launch: Optional[Callable[[dict], bool]] = None,
                        ) -> Tuple[RunResult, dict]:
     """Run the first slot not of an excluded family; returns only OK results.
 
@@ -67,11 +76,14 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
     log(message) gets progress lines;
     before_retry() runs before every attempt but the first; skip(slot, family) is called for
     every slot passed over because its family is excluded. read_dirs: directories outside cwd
-    a read-only role may read (adapter.run). Raises SlotsExhausted.
+    a read-only role may read (adapter.run). before_launch(slot) can reject each launch.
+    SlotsExhausted carries reset times only when all attempted slots were rate-limited.
     """
     key = role if persona is None else "%s:%s" % (role, persona)
     say = log or (lambda m: None)
     tried = False
+    resets = []
+    failures = []
     failed = None
     skipped_reason = None
     unavailable = set() if unavailable is None else unavailable
@@ -110,6 +122,10 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
                 skipped_reason = "family_mismatch"
                 reason = None
                 break
+            if before_launch is not None and not before_launch(slot):
+                reason = RunStatus.UNAVAILABLE.value
+                failed = {"role": role, "persona": persona, "from": slot, "reason": reason}
+                break
             if attempt == 0 and failed is not None and record is not None:
                 record(dict(failed, to=slot))
             if tried and before_retry is not None:
@@ -136,7 +152,11 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
             if res is None or res.status == RunStatus.AUTH_ERROR:
                 break
             if res.status == RunStatus.RATE_LIMITED:
-                now = datetime.now()
+                now = clock()
+                for line in rate_limit_lines(stderr + "\n" + stdout):
+                    reset = reset_time(line, now)
+                    if reset is not None:
+                        resets.append((reset, slot["cli"]))
                 if any(distant_reset(line, timeout_s, now)
                        for line in rate_limit_lines(stderr + "\n" + stdout)):
                     unavailable.add(cli)
@@ -154,7 +174,10 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
                 break
             say("%s: %s on %s, retrying once" % (key, res.status.value, slot_name(slot)))
             if res.status in RETRY_SAME:
-                time.sleep(backoff_s)
+                sleep(backoff_s)
         if reason is not None:
+            failures.append(reason)
             say("%s: giving up on %s (%s)" % (key, slot_name(slot), reason))
-    raise SlotsExhausted(key, failed["reason"] if failed else skipped_reason)
+    raise SlotsExhausted(key, failed["reason"] if failed else skipped_reason,
+                         resets if failures and all(r == RunStatus.RATE_LIMITED.value
+                                                    for r in failures) else ())
