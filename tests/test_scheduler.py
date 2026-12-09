@@ -19,14 +19,14 @@ def acc(tid):
 
 def ok_task(tid):
     """Scenario steps for a task that gets merged."""
-    return [{"cli": "agy", "write": {"tests/acc_%s.sh" % tid: acc(tid)}, "stdout": "tests"},
+    return [{"cli": "claude", "write": {"tests/acc_%s.sh" % tid: acc(tid)}, "stdout": "tests"},
             {"cli": "codex", "write": {"f%s.txt" % tid: "ok\n"}, "stdout": "built"},
-            {"cli": "claude", "stdout": "fine\nVERDICT: APPROVE\n"}]
+            {"cli": "agy", "stdout": "fine\nVERDICT: APPROVE\n"}]
 
 
 def no_tests_task():
     """Scenario steps for a task whose test-writer writes nothing: the task fails."""
-    return [{"cli": "agy", "stdout": "nothing"}]
+    return [{"cli": "claude", "stdout": "nothing"}]
 
 
 def final_tw(passing=True):
@@ -44,8 +44,8 @@ class Sched:
             tasks.append({"id": tid, "title": tid, "depends_on": deps.get(tid, []),
                           "requirements": ["R1"], "risk": "routine", "brief": "make it ok",
                           "test_spec": "spec", "panel": ["requirements_logic"]})
-            lineup[tid] = {"test_writer": [AGY], "builder": [CODEX],
-                           "reviewers": {"requirements_logic": [CLAUDE]}}
+            lineup[tid] = {"test_writer": [CLAUDE], "builder": [CODEX],
+                           "reviewers": {"requirements_logic": [AGY]}}
         lineup["_final"] = {"test_writer": final_slots or [CODEX]}
         self.m = make_manifest(repo=str(repo), checks=[{"name": "acc", "cmd": CHECK}],
                                tasks=tasks, lineup=lineup, **overrides)
@@ -98,7 +98,7 @@ def test_dependent_of_failed_task_is_blocked_and_independent_runs(make_manifest,
     assert st["result"] == "partial"
     assert s.show(s.run_branch, "fT3.txt") == "ok"
     assert gitops.head(repo, "main") == main_before  # no gate, no final merge
-    assert len(s.log("agy")) == 2  # T2 never started
+    assert len(s.log("claude")) == 2  # T2 never started
 
 
 def test_final_gate_failure_prevents_final_merge(make_manifest, repo, fake_path, monkeypatch):
@@ -336,3 +336,45 @@ def test_final_gate_writer_error_resets_run_worktree(make_manifest, repo, fake_p
     assert s.show("main", "junk.txt") == ""  # the failed attempt's edits never committed
     report = (s.run_dir / "final-gate.txt").read_text()
     assert "junk.txt" not in report
+
+
+def test_final_writer_new_non_test_file_fails_gate(make_manifest, repo, fake_path, monkeypatch):
+    """R8: Final integration-test writer may only add test files and fixtures under test dirs."""
+    git(repo, "checkout", "-q", "-b", "other")
+    main_before = gitops.head(repo, "main")
+
+    for run_id, bad_path in (("20261206-src", "src/sneaky.py"),
+                             ("20261206-root", "helper.py")):
+        sneaky = {"cli": "codex",
+                  "write": {"tests/integration.sh": "exit 0\n", bad_path: "x = 1\n"},
+                  "stdout": "integration"}
+        s = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [sneaky],
+                  run_id=run_id)
+        assert s.sched.run() == "failed"
+        st = s.state()
+        assert st["final"]["state"] == "failed"
+        assert st["result"] == "failed"
+        report = (s.run_dir / "final-gate.txt").read_text()
+        assert bad_path in report
+        assert gitops.head(repo, "main") == main_before
+        assert s.show("main", bad_path) == ""
+
+    allowed = {
+        "cli": "codex",
+        "write": {
+            "tests/integration.sh": "exit 0\n",
+            "tests/fixtures/data.json": "{}\n",
+            "test/fixtures/sample.txt": "ok\n",
+            "pkg/test_extra.py": "def test_ok(): pass\n",
+            "pkg/extra_test.go": "package pkg\n",
+            "web/app.test.js": "export {};\n",
+            "web/app.spec.ts": "export {};\n",
+        },
+        "stdout": "integration",
+    }
+    s_ok = Sched(make_manifest, repo, fake_path, monkeypatch, ok_task("T1") + [allowed],
+                 run_id="20261206-allowed")
+    assert s_ok.sched.run() == "complete"
+    assert s_ok.state()["final"]["state"] == "passed"
+    assert s_ok.show("main", "pkg/test_extra.py") != ""
+    assert s_ok.show("main", "test/fixtures/sample.txt") == "ok"

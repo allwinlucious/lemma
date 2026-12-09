@@ -10,7 +10,7 @@ from typing import Callable, Collection, List, Optional, Sequence, Tuple
 from .adapters import get_adapter
 from .adapters.base import (RunResult, RunStatus, diagnostic_stdout, rate_limit_lines,
                            write_failure_log)
-from .families import independent
+from .families import classify, independent, load_families
 
 RETRY_SAME = (RunStatus.RATE_LIMITED, RunStatus.TIMEOUT)  # retried after backoff_s
 _MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
@@ -73,7 +73,9 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
     say = log or (lambda m: None)
     tried = False
     failed = None
+    skipped_reason = None
     unavailable = set() if unavailable is None else unavailable
+    families = load_families()
     for slot in slots:
         bad = [f for f in excluded_families if not independent(slot, {"family": f})]
         if bad:
@@ -89,11 +91,27 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
                 failed = {"role": role, "persona": persona, "from": slot,
                           "reason": RunStatus.UNAVAILABLE.value}
             continue
-        if failed is not None and record is not None:
-            record(dict(failed, to=slot))
-        adapter = get_adapter(slot["cli"])
+        try:
+            adapter = get_adapter(slot["cli"])
+        except ValueError as e:
+            say("%s: skipped %s (%s)" % (key, slot_name(slot), e))
+            continue
         logs = []
         for attempt in (0, 1):
+            family = classify(slot["model"], families)
+            if not adapter.can_enforce(role):
+                say("%s: skipped %s (cannot enforce %s)" % (key, slot_name(slot), role))
+                skipped_reason = "cannot_enforce"
+                reason = None
+                break
+            if family and family[0] != slot["family"]:
+                say("%s: skipped %s (model family is %s, slot says %s)"
+                    % (key, slot_name(slot), family[0], slot["family"]))
+                skipped_reason = "family_mismatch"
+                reason = None
+                break
+            if attempt == 0 and failed is not None and record is not None:
+                record(dict(failed, to=slot))
             if tried and before_retry is not None:
                 before_retry()
             tried = True
@@ -137,5 +155,6 @@ def call_with_fallback(sup, role: str, persona: Optional[str], slots: List[dict]
             say("%s: %s on %s, retrying once" % (key, res.status.value, slot_name(slot)))
             if res.status in RETRY_SAME:
                 time.sleep(backoff_s)
-        say("%s: giving up on %s (%s)" % (key, slot_name(slot), reason))
-    raise SlotsExhausted(key, failed["reason"] if failed else None)
+        if reason is not None:
+            say("%s: giving up on %s (%s)" % (key, slot_name(slot), reason))
+    raise SlotsExhausted(key, failed["reason"] if failed else skipped_reason)

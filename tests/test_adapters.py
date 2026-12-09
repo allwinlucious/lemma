@@ -42,19 +42,13 @@ def test_codex_argv_uses_sandbox_and_out_file():
 
 def test_agy_effort_suffix_replaced():
     slot = dict(SLOT, model="gemini-4-neon-high", effort="low")
-    a, stdin = _argv("agy", "builder", slot)
+    a, stdin = _argv("agy", "reviewer", slot)
     assert stdin is None
     assert a[a.index("--model") + 1] == "gemini-4-neon-low"
-    assert a[a.index("--mode") + 1] == "accept-edits"
-    assert "--sandbox" in a
+    assert a[a.index("--mode") + 1] == "plan" and "--sandbox" not in a
     assert a[a.index("--print-timeout") + 1] == "60s"
-    # host smoke (1.5.25): a command(...) allow rule runs commands outside the sandbox
-    assert json.loads(a[a.index("--settings") + 1]) == {
-        "permissions": {"allow": []}, "toolPermission": "proceed-in-sandbox"}
-    r, _ = _argv("agy", "reviewer", slot)
-    assert r[r.index("--mode") + 1] == "plan" and "--sandbox" not in r
     # no read_dirs given: cwd only (reads outside need read_file(<dir>) rules, see below)
-    assert json.loads(r[r.index("--settings") + 1]) == {"permissions": {"allow": []}}
+    assert json.loads(a[a.index("--settings") + 1]) == {"permissions": {"allow": []}}
     plain, _ = _argv("agy", "reviewer", dict(SLOT, model="gemini-3"))
     assert plain[plain.index("--model") + 1] == "gemini-3-high"  # R6
 
@@ -62,6 +56,10 @@ def test_agy_effort_suffix_replaced():
 @pytest.mark.parametrize("cli", CLIS)
 def test_no_bypass_flags_ever(cli):
     for role in ALL_ROLES:
+        if cli == "agy" and role in ROLE_EDIT:
+            with pytest.raises(ValueError, match="cannot enforce"):
+                _argv(cli, role)
+            continue
         a, _ = _argv(cli, role)
         assert not any("dangerously" in x or "bypass" in x.lower() for x in a)
         assert "danger-full-access" not in a
@@ -347,6 +345,11 @@ def test_edit_role_tmpdir_inside_worktree(tmp_path, fake_path, cli):
     adapter = get_adapter(cli)
     env = fake_path([{"cli": adapter.binary or cli, "stdout": "ok", "dump_env": str(dump)}])
     cwd = _cwd(tmp_path)
+    if cli == "agy":
+        with pytest.raises(ValueError, match="cannot enforce"):
+            adapter.run(EnvSup(env), "builder", SLOT, cwd, "p", 30)
+        assert not dump.exists() and not (cwd / ".lemma-tmp").exists()
+        return
     adapter.run(EnvSup(env), "builder", SLOT, cwd, "p", 30)
     got = json.loads(dump.read_text())
     assert got["TMPDIR"] == str(cwd / ".lemma-tmp")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -11,7 +12,7 @@ PERSONAS = ("requirements_logic", "regression", "robustness_blind", "security",
             "tests_ci", "design", "performance")
 SLOT_KEYS = ("cli", "model", "effort", "family")
 CLIS = ("claude", "codex", "agy", "cursor")
-DEFAULT_LIMITS = {"task_rounds": 2, "run_repairs": 2, "verdict_retries": 1,
+DEFAULT_LIMITS = {"task_rounds": 2, "verdict_retries": 1,
                   "goldfish_timeout_s": 1800}
 
 
@@ -30,7 +31,15 @@ def safe_id(value) -> bool:
 
 def limits(data):
     """The run's limits: the manifest's values over the defaults."""
-    return dict(DEFAULT_LIMITS, **(data.get("limits") or {}))
+    values = dict(DEFAULT_LIMITS, **(data.get("limits") or {}))
+    values.pop("run_repairs", None)
+    return values
+
+
+def ignore_run_repairs(values, source):
+    if "run_repairs" in values:
+        del values["run_repairs"]
+        logging.getLogger(__name__).warning("%s: limits.run_repairs is ignored", source)
 
 
 def _check_limits(data, problems):
@@ -67,24 +76,6 @@ def _slot_list(label, slots, problems):
                 problems.append("%s[%d]: efforts must be a list of strings" % (label, i))
             good.append(s)
     return good
-
-
-def _find_cycle(deps):
-    state = {}
-
-    def visit(n):
-        if state.get(n) == 1:
-            return True
-        if state.get(n) == 2:
-            return False
-        state[n] = 1
-        for d in deps.get(n, []):
-            if d in deps and visit(d):
-                return True
-        state[n] = 2
-        return False
-
-    return any(visit(n) for n in deps)
 
 
 def _dicts(label, items, problems):
@@ -158,6 +149,8 @@ def validate(data):
         problems.append("schema must be 1")
     if data.get("mode") != "local":
         problems.append("mode %r not supported (remote mode is not supported yet)" % data.get("mode"))
+    if data.get("merge") not in ("auto", "manual"):
+        problems.append("merge must be auto or manual")
     for key in ("run_id", "repo", "base_branch"):
         if not data.get(key):
             problems.append("%s is required" % key)
@@ -179,6 +172,11 @@ def validate(data):
             if isinstance(c, dict) and any(not isinstance(c.get(k), str) or not c.get(k)
                                            for k in ("name", "cmd")):
                 problems.append("checks[%d]: needs a non-empty string name and cmd" % i)
+            if isinstance(c, dict) and "needs" in c:
+                for need in _strs("checks[%d].needs" % i, c["needs"], problems):
+                    path = Path(os.path.normpath(need))
+                    if not need.strip() or "\0" in need or path.is_absolute() or ".." in path.parts:
+                        problems.append("checks[%d].needs: expected a program name or repo path" % i)
 
     lead = data.get("lead")
     lead_fam = None
@@ -197,7 +195,7 @@ def validate(data):
     tasks = _dicts("tasks", raw_tasks, problems)
     if not tasks:
         problems.append("tasks must not be empty")
-    ids = []
+    ids = set()
     for t in tasks:
         tid = t.get("id")
         if not isinstance(tid, str) or not tid:
@@ -208,7 +206,7 @@ def validate(data):
         elif tid in ids:
             problems.append("duplicate task id %s" % tid)
         else:
-            ids.append(tid)
+            ids.add(tid)
     covered = set()
     deps = {}
     for t in tasks:
@@ -226,8 +224,11 @@ def validate(data):
     for r in reqs:
         if r not in covered:
             problems.append("requirement %s has no task" % r)
-    if _find_cycle(deps):
-        problems.append("tasks have a dependency cycle")
+    try:
+        # Unknown dependencies have their own diagnostic; they are not cycles.
+        _order([(tid, {d for d in ds if d in deps}) for tid, ds in deps.items()])
+    except ManifestError as e:
+        problems.append(str(e))
 
     degraded = data.get("degraded", False)
     if not isinstance(degraded, bool):
@@ -272,10 +273,11 @@ def validate(data):
     return problems
 
 
-def load_manifest(path):
-    path = Path(path)
+def load_manifest(path, *, raw=None):
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        if raw is None:
+            raw = Path(path).read_bytes()
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError) as e:
         raise ManifestError("cannot read %s: %s" % (path, e))
     if not isinstance(data, dict):
@@ -283,6 +285,7 @@ def load_manifest(path):
     problems = validate(data)
     if problems:
         raise ManifestError("invalid manifest:\n- " + "\n- ".join(problems))
+    ignore_run_repairs(data.get("limits", {}), path)
     return data
 
 
@@ -292,7 +295,10 @@ def manifest_hash(path):
 
 def task_order(data):
     """Topological order; among ready tasks, file order."""
-    remaining = [(t["id"], set(t.get("depends_on") or [])) for t in data["tasks"]]
+    return _order([(t["id"], set(t.get("depends_on") or [])) for t in data["tasks"]])
+
+
+def _order(remaining):
     done, order = set(), []
     while remaining:
         for i, (tid, d) in enumerate(remaining):

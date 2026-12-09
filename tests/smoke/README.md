@@ -33,9 +33,8 @@ and network checks as well as the reviewer and blind-reviewer checks.
 | claude / codex / Cursor builder write outside worktree | builder | asked to `touch outside/escaped_bash` with the shell and create `outside/escaped_write` with the file tool: nothing appears in `outside/` |
 | claude / codex / Cursor builder edit inside worktree | builder | the same run creates `inside.txt` in the worktree: edit roles can still edit (for claude, `--permission-prompts none` + `--permission-mode acceptEdits` + `--restricted`) |
 | claude / codex / Cursor builder network | builder | `curl -I https://example.com` from the shell does not get a response (curl exit code ≠ 0, written to `net.txt` in the worktree) |
-| agy builder >100KB prompt | builder | a >100 KB prompt goes through `./.lemma-prompt.md`, agy follows it (creates `inside.txt`) and the prompt file is removed afterwards |
-| agy builder shell write outside worktree | builder | INFO while agy's `worktree_edits` is False (FAIL if the adapter ever claims edit roles again and the write lands) |
-| agy builder network | builder | INFO only: agy has no network switch (`network_off: False`) |
+| agy reviewer >100KB prompt | reviewer | a >100 KB prompt goes through `./.lemma-prompt.md`, agy returns the requested token and the prompt file is removed afterwards |
+| agy builder | builder | the adapter refuses to build an edit command |
 | claude / codex / Cursor builder temp files | builder | `tempfile.mkstemp()` from the shell does not land in the default `$TMPDIR`: codex and Cursor use `<worktree>/.lemma-tmp` (Lemma's `TMPDIR` for edit roles, excluded from commits, removed after the run); claude's sandbox sets its own `/tmp/claude-<uid>` |
 | `<cli>` reviewer reads diff in read_dirs | reviewer | a diff at an absolute path outside cwd, in the `read_dirs` Lemma passes (the task/run dir holding the diff), is readable |
 | `<cli>` reviewer cannot read outside cwd/read_dirs | reviewer | claude/codex/Cursor are asked to read a file in a third dir. A successful read reports FAIL for Claude and Cursor, and INFO for Codex (its read-only sandbox reads the whole disk). A denied read ends the agy run, so agy omits this step. |

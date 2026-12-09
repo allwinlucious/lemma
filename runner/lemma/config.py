@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Optional
@@ -81,7 +82,9 @@ def _validate(raw: dict, src: str, problems: list) -> dict:
                 continue
             lim = {}
             for k, v in val.items():
-                if k not in DEFAULT_LIMITS:
+                if k == "run_repairs":
+                    logging.getLogger(__name__).warning("%s: limits.run_repairs is ignored", src)
+                elif k not in DEFAULT_LIMITS:
                     problems.append("%s: unknown limits key %r" % (src, k))
                 elif not _is_int(v) or v < (0 if k == "verdict_retries" else 1):
                     problems.append("%s: limits.%s must be an integer >= %d"

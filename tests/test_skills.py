@@ -64,6 +64,19 @@ def test_plan_skill_mentions_quota_in_lineup():
     assert re.search(r"\bquota\b", lineup_section, re.I)
 
 
+def test_approval_gate_lists_only_supported_limits():
+    approval = _text("lemma-plan").split("## 6. Approval gate", 1)[1].split("\n## ", 1)[0]
+    for key in ("task_rounds", "verdict_retries", "goldfish_timeout_s"):
+        assert key in approval
+    assert "run_repairs" not in approval
+
+
+def test_plan_skill_tells_lead_to_fill_check_needs():
+    # R1: skills/lemma-plan/SKILL.md tells the lead to fill `needs` for each check while planning.
+    planning = _text("lemma-plan").split("\n## 4.", 1)[0]
+    assert re.search(r'["`]needs["`]', planning)
+
+
 @pytest.mark.parametrize("panel", ["trivial", "routine", "high"])
 def test_review_skill_draft_passes_lineup(panel, repo, tmp_path, monkeypatch, capsys,
                                          fake_quota_clis):

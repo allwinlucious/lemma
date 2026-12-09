@@ -176,11 +176,6 @@ class TaskPipeline:
 
     # --- helpers ---------------------------------------------------------------
 
-    def _note(self, task_id: str, message: str) -> None:
-        notes = list(self.store.load()["tasks"][task_id].get("notes") or [])
-        self.store.set_task(task_id, notes=notes + [message])
-        self.store.log(task_id, message)
-
     def _requirements(self, task: dict) -> str:
         text = {r["id"]: r.get("text", "") for r in self.m.get("requirements", [])}
         return _bullets(["%s: %s" % (r, text.get(r, "")) for r in task.get("requirements", [])])
@@ -259,7 +254,7 @@ class TaskPipeline:
         except (SlotsExhausted, _TaskFailed) as e:
             msg = str(e)
         self.store.set_task(task_id, state="failed")
-        self._note(task_id, msg)
+        self.store.note(task_id, msg)
         return "failed"
 
     def _run(self, task: dict) -> str:
@@ -279,7 +274,7 @@ class TaskPipeline:
         gitops.add_worktree(self.repo, wt, branch, base)
         self.store.set_task(tid, state="testing", base_sha=base, head_sha=None, rounds=0)
         if self.m.get("degraded") is True:
-            self._note(tid, "degraded: one family does all writing (tests and code)")
+            self.store.note(tid, "degraded: one family does all writing (tests and code)")
         builders = lineup["builder"]
         _, writer = self.call_slot(tid, "test_writer", None, lineup["test_writer"], wt,
                                    render("test_writer", test_spec=task.get("test_spec", ""),
@@ -296,7 +291,7 @@ class TaskPipeline:
         early = self._checks(wt, tid)[0]
         self.store.set_task(tid, acc_passed_early=early)  # then a pass proves nothing
         if early:
-            self._note(tid, "acceptance tests passed before implementation")
+            self.store.note(tid, "acceptance tests passed before implementation")
 
         # 2. building
         self.store.set_task(tid, state="building")

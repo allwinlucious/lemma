@@ -1,8 +1,13 @@
+import fcntl
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from lemma import cli, gitops
 from lemma.manifest import manifest_hash
@@ -14,12 +19,13 @@ from test_scheduler import AGY, CHECK, CLAUDE, CODEX, final_tw, git, ok_task
 
 def manifest(make_manifest, repo, **kw):
     kw.setdefault("checks", [{"name": "acc", "cmd": CHECK}])
+    kw.setdefault("limits", {"task_rounds": 2, "verdict_retries": 1, "goldfish_timeout_s": 1800})
     return make_manifest(repo=str(repo),
                          tasks=[{"id": "T1", "title": "T1", "depends_on": [],
                                  "requirements": ["R1"], "brief": "make it ok",
                                  "test_spec": "spec", "panel": ["requirements_logic"]}],
-                         lineup={"T1": {"test_writer": [AGY], "builder": [CODEX],
-                                        "reviewers": {"requirements_logic": [CLAUDE]}},
+                         lineup={"T1": {"test_writer": [CLAUDE], "builder": [CODEX],
+                                        "reviewers": {"requirements_logic": [AGY]}},
                                  "_final": {"test_writer": [CODEX]}}, **kw)
 
 
@@ -33,76 +39,208 @@ def run_dir(repo, m):
     return repo / ".lemma" / "runs" / m["run_id"]
 
 
-def lock_by_other(rd):
+def approve(repo, m, name="run.json"):
+    rd = run_dir(repo, m)
     rd.mkdir(parents=True, exist_ok=True)
-    (rd / "lock").write_text(str(os.getppid()))  # a live process that is not us
+    raw = (json.dumps(m) + "\n").encode("utf-8")
+    mp = rd / name
+    mp.write_bytes(raw)
+    (rd / "approved.sha256").write_text(hashlib.sha256(raw).hexdigest() + "\n", encoding="utf-8")
+    return mp
+
+
+def assert_lock_released(rd):
+    lock_path = rd / "lock"
+    if lock_path.exists():
+        with lock_path.open("r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_cli_invalid_manifest_exits_2_with_problems_on_stderr(make_manifest, repo, tmp_path,
                                                              capsys):
     m = manifest(make_manifest, repo, checks=[])
-    assert cli.main(["run", "--manifest", str(write(tmp_path, m))]) == 2
+    mp = approve(repo, m)
+    assert cli.main(["run", "--manifest", str(mp)]) == 2
     err = capsys.readouterr().err
     assert "checks must not be empty" in err
-    assert not run_dir(repo, m).exists()
+    assert not (run_dir(repo, m) / "state.json").exists()
 
 
 def test_cli_refuses_second_run_while_locked(make_manifest, repo, tmp_path, capsys):
     m = manifest(make_manifest, repo)
-    lock_by_other(run_dir(repo, m))
-    assert cli.main(["run", "--manifest", str(write(tmp_path, m))]) == 3
+    rd = run_dir(repo, m)
+    mp = approve(repo, m)
+    with (rd / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert cli.main(["run", "--manifest", str(mp)]) == 3
     assert "lock" in capsys.readouterr().err
     assert not (run_dir(repo, m) / "state.json").exists()
 
 
 def test_cli_run_refuses_existing_run(make_manifest, repo, tmp_path, capsys):
     m = manifest(make_manifest, repo)
-    StateStore(run_dir(repo, m)).init(m, "hash")
-    assert cli.main(["run", "--manifest", str(write(tmp_path, m))]) == 2
+    mp = approve(repo, m)
+    StateStore(run_dir(repo, m)).init(m, manifest_hash(mp))
+    assert cli.main(["run", "--manifest", str(mp)]) == 2
     assert "run already exists; use resume or clean" in capsys.readouterr().err
-    assert not (run_dir(repo, m) / "lock").exists()
+    assert_lock_released(run_dir(repo, m))
 
 
 def test_cli_resume_rejects_changed_manifest(make_manifest, repo, tmp_path, capsys):
     m = manifest(make_manifest, repo)
     rd = run_dir(repo, m)
-    rd.mkdir(parents=True)
-    copy = write(rd, m, cli.MANIFEST_COPY)
-    StateStore(rd).init(m, manifest_hash(copy))
+    mp = approve(repo, m)
+    copy = rd / cli.MANIFEST_COPY
+    if copy != mp:
+        copy.write_bytes(mp.read_bytes())
+    StateStore(rd).init(m, manifest_hash(mp))
     m["tasks"][0]["brief"] = "something else"
-    copy.write_text(json.dumps(m))
+    changed_raw = (json.dumps(m) + "\n").encode("utf-8")
+    mp.write_bytes(changed_raw)
+    copy.write_bytes(changed_raw)
     assert cli.main(["resume", "--run-dir", str(rd)]) == 2
-    assert "manifest changed" in capsys.readouterr().err
+    assert re.search(r"manifest|approv|chang|mismatch", capsys.readouterr().err, re.I)
+    assert_lock_released(rd)
+
+
+def test_run_refuses_unapproved_or_changed_manifest(make_manifest, repo, tmp_path, fake_path,
+                                                    monkeypatch, capsys):
+    """R4: lemma run verifies manifest bytes against approved.sha256 before checks or goldfish."""
+    git(repo, "checkout", "-q", "-b", "other")
+    check_ran = tmp_path / "check.ran"
+    env = _env_for(fake_path, ok_task("T1") + [final_tw()], monkeypatch)
+    fake_log = Path(env["LEMMA_FAKE_LOG"])
+    m = manifest(make_manifest, repo,
+                 checks=[{"name": "acc", "cmd": "touch '%s' && %s" % (check_ran, CHECK)}])
+    rd = run_dir(repo, m)
+    rd.mkdir(parents=True, exist_ok=True)
+    mp = rd / "run.json"
+    mp.write_text(json.dumps(m) + "\n", encoding="utf-8")
+
+    # Missing approved.sha256 -> exit 2, clear message, no check or goldfish started.
+    assert cli.main(["run", "--manifest", str(mp)]) == 2
+    err = capsys.readouterr().err
+    assert err.strip() and re.search(r"approv|sha256|manifest", err, re.I), err
+    assert not check_ran.exists()
+    assert not fake_log.exists()
+    assert not (rd / "state.json").exists()
+
+    # Approved, then run.json changed -> exit 2, clear message, no check or goldfish started.
+    mp = approve(repo, m)
+    changed = dict(m, tasks=[dict(m["tasks"][0], brief="changed after approval")])
+    mp.write_text(json.dumps(changed) + "\n", encoding="utf-8")
+    assert cli.main(["run", "--manifest", str(mp)]) == 2
+    err = capsys.readouterr().err
+    assert err.strip() and re.search(r"approv|sha256|manifest|chang|mismatch", err, re.I), err
+    assert not check_ran.exists()
+    assert not fake_log.exists()
+    assert not (rd / "state.json").exists()
+
+
+@pytest.mark.parametrize("command", ["run", "resume"])
+def test_cli_refuses_approved_manifest_at_wrong_path(command, make_manifest, repo, fake_path,
+                                                     monkeypatch, capsys):
+    env = _env_for(fake_path, [], monkeypatch)
+    m = manifest(make_manifest, repo)
+    rd = run_dir(repo, m)
+    if command == "run":
+        mp = approve(repo, m, name="draft.json")
+        args = ["run", "--manifest", str(mp)]
+    else:
+        mp = approve(repo, m)
+        StateStore(rd).init(m, manifest_hash(mp))
+        moved = rd.rename(rd.with_name("other-run"))
+        args = ["resume", "--run-dir", str(moved)]
+
+    assert cli.main(args) == 2
+    assert "approved manifest must be %s" % (rd / "run.json") in capsys.readouterr().err
     assert not (rd / "lock").exists()
+    if command == "resume":
+        assert not (moved / "lock").exists()
+    assert not Path(env["LEMMA_FAKE_LOG"]).exists()
+
+
+def test_resume_refuses_changed_manifest(make_manifest, repo, tmp_path, fake_path,
+                                         monkeypatch, capsys):
+    """R4: lemma resume verifies manifest bytes against approved.sha256 before parsing, checks or goldfish."""
+    git(repo, "checkout", "-q", "-b", "other")
+    check_ran = tmp_path / "resume-check.ran"
+    env = _env_for(fake_path, ok_task("T1") + [final_tw()], monkeypatch)
+    fake_log = Path(env["LEMMA_FAKE_LOG"])
+    m = manifest(make_manifest, repo,
+                 checks=[{"name": "acc", "cmd": "touch '%s' && %s" % (check_ran, CHECK)}])
+    rd = run_dir(repo, m)
+    rd.mkdir(parents=True, exist_ok=True)
+    raw = (json.dumps(m) + "\n").encode("utf-8")
+    orig_hash = hashlib.sha256(raw).hexdigest()
+    (rd / "run.json").write_bytes(raw)
+    (rd / cli.MANIFEST_COPY).write_bytes(raw)
+    StateStore(rd).init(m, orig_hash)
+
+    # Missing approved.sha256 -> exit 2 even when manifest matches state.json's manifest_hash.
+    assert cli.main(["resume", "--run-dir", str(rd)]) == 2
+    err = capsys.readouterr().err
+    assert err.strip() and re.search(r"approv|sha256|manifest", err, re.I), err
+    assert not check_ran.exists()
+    assert not fake_log.exists()
+    assert_lock_released(rd)
+
+    # Mismatched approved.sha256 -> exit 2 even if state.json's manifest_hash matches the edited file.
+    (rd / "approved.sha256").write_text(orig_hash + "\n", encoding="utf-8")
+    changed = dict(m, tasks=[dict(m["tasks"][0], brief="changed before resume")])
+    changed_raw = (json.dumps(changed) + "\n").encode("utf-8")
+    (rd / "run.json").write_bytes(changed_raw)
+    (rd / cli.MANIFEST_COPY).write_bytes(changed_raw)
+    StateStore(rd).init(changed, hashlib.sha256(changed_raw).hexdigest())
+    assert cli.main(["resume", "--run-dir", str(rd)]) == 2
+    err = capsys.readouterr().err
+    assert err.strip() and re.search(r"approv|sha256|manifest|chang|mismatch", err, re.I), err
+    assert not check_ran.exists()
+    assert not fake_log.exists()
+    assert_lock_released(rd)
+
+    # Comparison happens before validation: unapproved invalid manifest fails on approval/hash, not checks.
+    invalid = manifest(make_manifest, repo, checks=[])
+    invalid_raw = (json.dumps(invalid) + "\n").encode("utf-8")
+    (rd / "run.json").write_bytes(invalid_raw)
+    (rd / cli.MANIFEST_COPY).write_bytes(invalid_raw)
+    assert cli.main(["resume", "--run-dir", str(rd)]) == 2
+    err = capsys.readouterr().err
+    assert "checks must not be empty" not in err
+    assert re.search(r"approv|sha256|manifest|chang|mismatch", err, re.I), err
+    assert_lock_released(rd)
 
 
 def test_cli_clean_refuses_while_locked(make_manifest, repo, tmp_path, capsys):
     m = manifest(make_manifest, repo)
     rd = run_dir(repo, m)
     StateStore(rd).init(m, "hash")
-    lock_by_other(rd)
-    assert cli.main(["clean", "--run-dir", str(rd)]) == 3
+    with (rd / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert cli.main(["clean", "--run-dir", str(rd)]) == 3
     assert "lock" in capsys.readouterr().err
 
 
 def test_cli_happy_path_run_exits_0_and_prints_report(make_manifest, repo, tmp_path, fake_path):
     git(repo, "checkout", "-q", "-b", "other")
     m = manifest(make_manifest, repo)
+    mp = approve(repo, m)
+    expected_bytes = mp.read_bytes()
     env = dict(os.environ, **fake_path(ok_task("T1") + [final_tw()]))
     env["LEMMA_BACKOFF_S"] = "0"
     env["PYTHONPATH"] = str(Path(cli.__file__).resolve().parents[1])
     p = subprocess.run([sys.executable, "-m", "lemma", "run", "--manifest",
-                        str(write(tmp_path, m))], env=env, capture_output=True, text=True,
+                        str(mp)], env=env, capture_output=True, text=True,
                        timeout=120)
     assert p.returncode == 0, p.stderr
     rd = run_dir(repo, m)
     report = rd / "report.md"
     assert str(report) in p.stdout
     assert report.exists()
-    assert (rd / cli.MANIFEST_COPY).read_bytes() == write(tmp_path, m).read_bytes()
+    assert (rd / cli.MANIFEST_COPY).read_bytes() == expected_bytes
     st = json.loads((rd / "state.json").read_text())
     assert st["result"] == "complete" and st["final"]["merge"] == "merged"
-    assert not (rd / "lock").exists()
+    assert_lock_released(rd)
     assert "| proven |" in report.read_text()
     assert gitops.git(repo, "show", "main:fT1.txt") == "ok"
     assert git(repo, "status", "--porcelain") == ""  # .lemma/ excluded, tree untouched
@@ -265,7 +403,7 @@ def test_cli_lineup_fills_run_settings_from_config(make_manifest, repo, tmp_path
     cfg = tmp_path / "xdg-config" / "lemma" / "config.json"
     cfg.parent.mkdir(parents=True)
     cfg.write_text(json.dumps({"ponytail": False, "merge": "manual",
-                               "limits": {"task_rounds": 5, "run_repairs": 4}}))
+                               "limits": {"task_rounds": 5, "verdict_retries": 3}}))
     disc = str(_discovered(tmp_path))
     draft = make_manifest(repo=str(repo))
     for k in ("lineup", "ponytail", "merge", "limits"):
@@ -276,14 +414,16 @@ def test_cli_lineup_fills_run_settings_from_config(make_manifest, repo, tmp_path
     assert cli.main(args) == 0
     run = json.loads(out.read_text())
     assert run["ponytail"] is False and run["merge"] == "manual"
-    assert run["limits"]["task_rounds"] == 5 and run["limits"]["run_repairs"] == 4
+    assert run["limits"]["task_rounds"] == 5 and run["limits"]["verdict_retries"] == 3
+    assert "run_repairs" not in run["limits"]
     assert run["limits"]["goldfish_timeout_s"] == 1800
     draft.update(ponytail=True, merge="auto", limits={"task_rounds": 1})  # run approval wins
     write(tmp_path, draft, "draft.json")
     assert cli.main(args) == 0
     run = json.loads(out.read_text())
     assert run["ponytail"] is True and run["merge"] == "auto"
-    assert run["limits"]["task_rounds"] == 1 and run["limits"]["run_repairs"] == 4
+    assert run["limits"]["task_rounds"] == 1 and run["limits"]["verdict_retries"] == 3
+    assert "run_repairs" not in run["limits"]
     capsys.readouterr()
 
 
@@ -392,7 +532,7 @@ def test_cli_lineup_probes_quota_once_per_cli_and_can_skip(
 def _preflight_manifest(make_manifest, repo, tmp_path):
     # lineup: codex gpt-6.2-astra builder, claude opus test writers, reviewers and lead
     return write(tmp_path, claude_test_writers(make_manifest(
-        repo=str(repo), checks=[{"name": "unit", "cmd": "sh -c true"}])))
+        repo=str(repo), checks=[{"name": "unit", "cmd": "sh -c true", "needs": ["sh"]}])))
 
 
 def test_cli_preflight_clean_and_failing(make_manifest, repo, tmp_path, capsys):
