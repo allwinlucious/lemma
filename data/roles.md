@@ -19,6 +19,10 @@ Panel size follows risk: trivial gets 1 reviewer (requirements & logic); routine
 
 Code, blind and plan reviewers (including fallbacks) exclude the lead's CLI, reserved for the orchestrator; set `"lead_reviews": true` in config to opt in (default false). Lead goldfish are unchanged.
 
+Writers reserve the lead's CLI too: builders (and their fixers), test writers and the final test writer use it only if no other CLI can fill the slot under the family rules. This applies to fallbacks, wins over pins and last-resort ordering, and adds the note `lead CLI used as writer: no other CLI can write`. Set `"lead_writes": true` in user or repo config to restore normal ordering (default false).
+
+Every reviewer and blind-reviewer effort is capped by `limits.max_reviewer_effort` (default `high`, valid values: `low`, `medium`, `high`, `xhigh`, `max`, `ultra`), including the step above the builder and fallbacks. Reviewer pins may request an effort via `model-xhigh`; pins and risk-effort overrides above the cap are lowered with a note. Models with no supported effort at or below the cap are unavailable for review.
+
 A slot whose CLI cannot enforce its role's permissions is unavailable. Read-only roles may read their cwd plus the directory holding the diff; the blind reviewer gets only its own directory with the diff copy. Codex's read-only sandbox can read the whole disk (it blocks writes and network), so a blind codex reviewer is blind by its prompt only. agy goldfish run with the user's own agy configuration (settings, MCP servers, plugins): agy 1.5.25 has no flag to ignore it.
 
 Claude Code edit roles can also write to Claude's own per-user temporary directory through Bash.

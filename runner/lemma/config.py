@@ -21,7 +21,8 @@ DEFAULTS = {
     "merge": "auto",
     "ponytail": True,
     "lead_reviews": False,
-    "limits": dict(DEFAULT_LIMITS),
+    "lead_writes": False,
+    "limits": dict(DEFAULT_LIMITS, max_reviewer_effort="high"),
     "efforts": {"trivial": "low", "routine": "medium", "high": "high"},
     "pin": {},
     "ban_models": [],
@@ -56,7 +57,7 @@ def _validate(raw: dict, src: str, problems: list) -> dict:
                 out[key] = val
             else:
                 problems.append("%s: merge must be auto or manual" % src)
-        elif key in ("ponytail", "lead_reviews"):
+        elif key in ("ponytail", "lead_reviews", "lead_writes"):
             if isinstance(val, bool):
                 out[key] = val
             else:
@@ -84,6 +85,12 @@ def _validate(raw: dict, src: str, problems: list) -> dict:
             for k, v in val.items():
                 if k == "run_repairs":
                     logging.getLogger(__name__).warning("%s: limits.run_repairs is ignored", src)
+                elif k == "max_reviewer_effort":
+                    if v in EFFORTS:
+                        lim[k] = v
+                    else:
+                        problems.append("%s: limits.%s must be one of %s"
+                                        % (src, k, "|".join(EFFORTS)))
                 elif k not in DEFAULT_LIMITS:
                     problems.append("%s: unknown limits key %r" % (src, k))
                 elif not _is_int(v) or v < (0 if k == "verdict_retries" else 1):
