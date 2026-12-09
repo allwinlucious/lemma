@@ -284,7 +284,7 @@ def test_limits_optional_with_defaults(make_manifest):
     del m["limits"]
     assert validate(m) == []
     assert limits(m) == {"task_rounds": 2, "verdict_retries": 1,
-                         "goldfish_timeout_s": 1800}
+                         "goldfish_timeout_s": 1800, "max_quota_wait_min": 360}
     assert DEFAULT_LIMITS == limits(m)
 
 
@@ -292,7 +292,7 @@ def test_limits_partial_fills_defaults(make_manifest):
     m = make_manifest(limits={"task_rounds": 5, "verdict_retries": 0})
     assert validate(m) == []
     assert limits(m) == {"task_rounds": 5, "verdict_retries": 0,
-                         "goldfish_timeout_s": 1800}
+                         "goldfish_timeout_s": 1800, "max_quota_wait_min": 360}
 
 
 @pytest.mark.parametrize("key,value", [("task_rounds", 0), ("task_rounds", -1),
@@ -351,7 +351,7 @@ def test_old_manifest_with_run_repairs_loads_and_is_ignored(make_manifest, tmp_p
     out, err = capsys.readouterr()
     assert out == ""
     assert limits(loaded) == {"task_rounds": 3, "verdict_retries": 0,
-                              "goldfish_timeout_s": 900}
+                              "goldfish_timeout_s": 900, "max_quota_wait_min": 360}
     assert "run_repairs" not in limits(loaded)
     assert "run_repairs" not in limits(old)
     notes = "\n".join([err, caplog.text] + [str(w.message) for w in caught])

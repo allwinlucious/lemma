@@ -163,3 +163,15 @@ def read_quota(sup: Supervisor, clis) -> dict:
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             out[cli] = {"error": str(error)}
     return out
+
+
+def stop_note(cli: str, readings: dict, thresholds: dict) -> str:
+    """Explain a quota stop; unknown or failed readings remain eligible."""
+    if cli not in thresholds or "error" in readings:
+        return ""
+    used = [100 - r["left"] for r in readings.values()
+            if isinstance(r, dict) and type(r.get("left")) in (int, float)
+            and 0 <= r["left"] <= 100]
+    if used and max(used) >= thresholds[cli]:
+        return "%s skipped: %g%% used, stop at %g%%" % (cli, max(used), thresholds[cli])
+    return ""
