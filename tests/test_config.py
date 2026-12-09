@@ -242,3 +242,63 @@ def test_unknown_max_reviewer_effort_is_error(tmp_path, make_manifest, capsys):
                      "--discovered", str(discovered), "--no-quota"]) == 2
     assert "max_reviewer_effort" in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_quota_stop_validation(tmp_path, make_manifest, capsys):
+    """R5: quota_stop maps known CLI names to numbers in 1..100; unknown CLIs or out-of-range values fail validation."""
+    from lemma import cli
+
+    repo = tmp_path / "repo"
+    none = tmp_path / "none.json"
+    cfg, problems = config.load_config(repo, none)
+    assert problems == []
+    assert config.DEFAULTS["quota_stop"] == {}
+    assert cfg["quota_stop"] == {}
+
+    valid = {"claude": 1, "codex": 80, "agy": 85.5, "cursor": 100}
+    w(repo / ".lemma" / "config.json", {"quota_stop": valid})
+    cfg, problems = config.load_config(repo, none)
+    assert problems == []
+    assert cfg["quota_stop"] == valid
+
+    cfg = _layered(tmp_path, {"quota_stop": {"codex": 80}}, {"quota_stop": {"claude": 75}})
+    assert cfg["quota_stop"] == {"codex": 80, "claude": 75}
+    cfg = _layered(tmp_path, {"quota_stop": {"codex": 80}}, {"quota_stop": {"codex": 70}})
+    assert cfg["quota_stop"] == {"codex": 70}
+
+    user = tmp_path / "u.json"
+    for invalid in (
+        [],
+        "80",
+        80,
+        True,
+        None,
+        {"unknown": 80},
+        {"": 50},
+        {"codex": 0},
+        {"codex": -1},
+        {"codex": 101},
+        {"codex": 0.5},
+        {"codex": 100.1},
+        {"codex": True},
+        {"codex": False},
+        {"codex": "80"},
+        {"codex": None},
+        {"codex": [80]},
+    ):
+        w(user, {"quota_stop": invalid})
+        cfg, problems = config.load_config(None, user)
+        assert any("quota_stop" in p for p in problems), (invalid, problems)
+        assert cfg["quota_stop"] == {}
+
+    w(repo / ".lemma" / "config.json", {"quota_stop": {"codex": 0, "bogus": 80}})
+    draft = tmp_path / "draft.json"
+    w(draft, make_manifest(repo=str(repo)))
+    discovered = tmp_path / "discovered.json"
+    w(discovered, {})
+    out = tmp_path / "out.json"
+    assert cli.main(["lineup", "--draft", str(draft), "--out", str(out),
+                     "--discovered", str(discovered), "--no-quota"]) == 2
+    assert "quota_stop" in capsys.readouterr().err
+    assert not out.exists()
+

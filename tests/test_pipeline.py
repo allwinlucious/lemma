@@ -622,3 +622,83 @@ def test_checks_log_cleanup_failure(check_pipeline, repo, monkeypatch, caplog, c
     events = [event["message"] for event in check_pipeline.store.load()["events"]]
     out, err = capsys.readouterr()
     assert batch in "\n".join(events + [caplog.text, out, err])
+
+
+def test_check_env_sets_compose_project_name(make_manifest, repo, fake_path, monkeypatch,
+                                             tmp_path):
+    """R4: Every check runs with sanitized lowercase COMPOSE_PROJECT_NAME=lemma-<run_id>-<task_id>."""
+    from lemma.scheduler import Scheduler
+
+    monkeypatch.delenv("COMPOSE_PROJECT_NAME", raising=False)
+    gitops.git(repo, "checkout", "-q", "-b", "other")
+
+    def run_for(run_id, seen_file):
+        tid = "T1.Sub_2"
+        task = {"id": tid, "title": "first", "depends_on": [], "requirements": ["R1"],
+                "risk": "routine", "brief": "make feature.txt say ok", "test_spec": "spec",
+                "panel": ["requirements_logic"]}
+        lu = {"test_writer": [CLAUDE], "builder": [CODEX],
+              "reviewers": {"requirements_logic": [CLAUDE]}}
+        cmd = ("%s -c 'import os,sys; open(sys.argv[1],\"a\").write("
+               "os.environ.get(\"COMPOSE_PROJECT_NAME\",\"<missing>\")+\"\\n\")' '%s'"
+               " && sh tests/acc.sh" % (shlex.quote(sys.executable), seen_file))
+        manifest = make_manifest(
+            repo=str(repo), run_id=run_id, checks=[{"name": "acc", "cmd": cmd}],
+            tasks=[task], lineup={tid: lu, "_final": {"test_writer": [CODEX]}},
+        )
+        final_step = {"cli": "codex", "write": {"tests/test_final_%s.py" % run_id[:8]: "x = 1\n"},
+                      "stdout": "integration"}
+        env = fake_path([tw(), build(), review("APPROVE"), final_step])
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        run_dir = tmp_path / ("rd-" + run_id)
+        store = StateStore(run_dir)
+        store.init(manifest, "hash")
+        assert Scheduler(manifest, store, Supervisor(), run_dir, backoff_s=0).run() == "complete"
+        return seen_file.read_text(encoding="utf-8").splitlines()
+
+    seen_a = run_for("20261208-Plan.4_Final", tmp_path / "seen-a.txt")
+    assert seen_a == [
+        "lemma-20261208-plan-4_final-t1-sub_2",
+        "lemma-20261208-plan-4_final-t1-sub_2",
+        "lemma-20261208-plan-4_final-_final",
+    ]
+
+    seen_b = run_for("20261208-Other.Run", tmp_path / "seen-b.txt")
+    assert seen_b == [
+        "lemma-20261208-other-run-t1-sub_2",
+        "lemma-20261208-other-run-t1-sub_2",
+        "lemma-20261208-other-run-_final",
+    ]
+    assert set(seen_a).isdisjoint(seen_b)
+
+
+def test_user_compose_project_name_kept(make_manifest, repo, fake_path, monkeypatch, tmp_path):
+    """R4: An existing COMPOSE_PROJECT_NAME in the user's environment is preserved verbatim."""
+    seen = tmp_path / "seen-user.txt"
+    cmd = ("%s -c 'import os,sys; open(sys.argv[1],\"a\").write("
+           "os.environ.get(\"COMPOSE_PROJECT_NAME\",\"<missing>\")+\"\\n\")' '%s'"
+           " && sh tests/acc.sh" % (shlex.quote(sys.executable), seen))
+
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "Custom_User.Project")
+    r_user = Run(make_manifest, repo, fake_path, monkeypatch,
+                 [tw(), build(), review("APPROVE")],
+                 extra={"run_id": "20261208-UserKeep", "checks": [{"name": "acc", "cmd": cmd}]})
+    assert r_user.execute() == "merged"
+    assert seen.read_text(encoding="utf-8").splitlines() == [
+        "Custom_User.Project",
+        "Custom_User.Project",
+    ]
+
+    seen.unlink()
+    monkeypatch.delenv("COMPOSE_PROJECT_NAME", raising=False)
+    r_default = Run(make_manifest, repo, fake_path, monkeypatch,
+                    [tw(), build(), review("APPROVE")],
+                    extra={"run_id": "20261208-DefaultName",
+                           "checks": [{"name": "acc", "cmd": cmd}]})
+    assert r_default.execute() == "merged"
+    assert seen.read_text(encoding="utf-8").splitlines() == [
+        "lemma-20261208-defaultname-t1",
+        "lemma-20261208-defaultname-t1",
+    ]
+

@@ -9,12 +9,28 @@ from lemma.proc import Supervisor
 from lemma.state import StateStore
 
 
+class FakeClock:
+    def __init__(self, start: datetime):
+        self.current = start
+        self.sleeps = []
+
+    def now(self) -> datetime:
+        return self.current
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.current += timedelta(seconds=seconds)
+
+
 @pytest.fixture
 def slot_run(make_manifest, repo, fake_path, monkeypatch, tmp_path):
-    def start(steps, run_id):
+    def start(steps, run_id, *, clock=None, sleep=None, limits=None, sup=None):
         env = fake_path(steps)
         monkeypatch.setenv("PATH", env["PATH"])
-        manifest = make_manifest(repo=str(repo), run_id=run_id)
+        overrides = {"repo": str(repo), "run_id": run_id}
+        if limits is not None:
+            overrides["limits"] = limits
+        manifest = make_manifest(**overrides)
         manifest["tasks"].append(dict(manifest["tasks"][0], id="T2"))
         manifest["lineup"]["T2"] = manifest["lineup"]["T1"]
         run_dir = tmp_path / run_id
@@ -22,7 +38,13 @@ def slot_run(make_manifest, repo, fake_path, monkeypatch, tmp_path):
         store.init(manifest, "hash")
         for task in manifest["tasks"]:
             (run_dir / "tasks" / task["id"]).mkdir(parents=True)
-        pipeline = TaskPipeline(manifest, store, Supervisor(), run_dir, backoff_s=0)
+        supervisor = Supervisor() if sup is None else sup
+        kwargs = {"backoff_s": 0}
+        if clock is not None:
+            kwargs["clock"] = clock
+        if sleep is not None:
+            kwargs["sleep"] = sleep
+        pipeline = TaskPipeline(manifest, store, supervisor, run_dir, **kwargs)
 
         def call(task, slots, role="reviewer", persona="tests_ci", excluded=()):
             _, slot = pipeline.call_slot(task, role, persona, slots, repo, "review", excluded)
@@ -191,3 +213,174 @@ def test_family_mismatch_skipped(slot_run):
     with pytest.raises(SlotsExhausted):
         exhaust_call("T1", [disguised_opus, disguised_gpt])
     assert not exhaust_log.exists()
+
+
+def test_all_rate_limited_with_reset_waits_then_retries_once(slot_run):
+    """R3: When all remaining slots fail with RATE_LIMITED and at least one gives a reset time, wait until earliest reset + 60s and retry once from the top (interruptibly)."""
+    from lemma.slots import SlotsExhausted
+
+    agy_excluded = {"cli": "agy", "model": "gemini-4-neon", "effort": "high", "family": "gemini"}
+    codex = {"cli": "codex", "model": "gpt-a", "effort": "high", "family": "gpt"}
+    claude = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
+
+    clock = FakeClock(datetime(2026, 12, 9, 14, 0, 0))
+    steps = [
+        {"cli": "codex", "exit": 1,
+         "stderr": "ERROR: You've hit your usage limit. Try again at 2:45 PM."},
+        {"cli": "claude", "exit": 1,
+         "stderr": "API Error: 429 rate_limit_error. Try again at 3:10 PM."},
+        {"cli": "codex", "stdout": "review complete"},
+    ]
+    call, log, _ = slot_run(steps, "wait-and-retry", clock=clock.now, sleep=clock.sleep)
+    assert call("T1", [agy_excluded, codex, claude], excluded=("gemini",)) == codex
+    assert sum(clock.sleeps) == pytest.approx(46 * 60)
+    assert [json.loads(line)["cli"] for line in log.read_text().splitlines()] == [
+        "codex", "claude", "codex",
+    ]
+
+    # Retries only ONCE from the top: a second all-rate-limited pass fails without waiting again.
+    clock2 = FakeClock(datetime(2026, 12, 9, 14, 0, 0))
+    steps_twice = [
+        {"cli": "codex", "exit": 1,
+         "stderr": "ERROR: You've hit your usage limit. Try again at 2:45 PM."},
+        {"cli": "codex", "exit": 1,
+         "stderr": "ERROR: You've hit your usage limit. Try again at 3:30 PM."},
+    ]
+    call2, log2, _ = slot_run(steps_twice, "retry-once", clock=clock2.now, sleep=clock2.sleep)
+    with pytest.raises(SlotsExhausted):
+        call2("T1", [codex])
+    assert sum(clock2.sleeps) == pytest.approx(46 * 60)
+    assert [json.loads(line)["cli"] for line in log2.read_text().splitlines()] == [
+        "codex", "codex",
+    ]
+
+    # Interruptible wait: supervisor stop during sleep prevents post-wait retry launches.
+    sup = Supervisor()
+    clock3 = FakeClock(datetime(2026, 12, 9, 14, 0, 0))
+
+    def stop_during_sleep(seconds: float) -> None:
+        clock3.sleep(seconds)
+        if seconds > 0:
+            sup.kill_all()
+
+    call3, log3, _ = slot_run(
+        [{"cli": "codex", "exit": 1,
+          "stderr": "ERROR: You've hit your usage limit. Try again at 2:45 PM."},
+         {"cli": "codex", "stdout": "must not run"}],
+        "interrupt-wait", clock=clock3.now, sleep=stop_during_sleep, sup=sup,
+    )
+    with pytest.raises((RuntimeError, SystemExit)):
+        call3("T1", [codex])
+    assert [json.loads(line)["cli"] for line in log3.read_text().splitlines()] == ["codex"]
+
+
+def test_wait_capped_by_max_quota_wait_min_then_fails(slot_run, make_manifest):
+    """R3: Total quota wait per task is capped at limits.max_quota_wait_min (default 360); beyond that, the task fails."""
+    from lemma.manifest import DEFAULT_LIMITS, limits, validate
+    from lemma.slots import SlotsExhausted
+
+    assert DEFAULT_LIMITS.get("max_quota_wait_min") == 360
+    assert limits({})["max_quota_wait_min"] == 360
+    assert validate(make_manifest(limits={"max_quota_wait_min": 30})) == []
+    for bad in (-1, True, "360"):
+        assert any("max_quota_wait_min" in p
+                   for p in validate(make_manifest(limits={"max_quota_wait_min": bad})))
+
+    codex = {"cli": "codex", "model": "gpt-a", "effort": "high", "family": "gpt"}
+    claude = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
+    agy = {"cli": "agy", "model": "gemini-4-neon", "effort": "high", "family": "gemini"}
+
+    # Default 360-minute cap: 366 minutes (10:00 -> 16:05 + 60s) exceeds default cap and fails.
+    clock1 = FakeClock(datetime(2026, 12, 9, 10, 0, 0))
+    call1, log1, _ = slot_run(
+        [{"cli": "codex", "exit": 1,
+          "stderr": "ERROR: You've hit your usage limit. Try again at 4:05 PM."},
+         {"cli": "codex", "stdout": "must not run"}],
+        "cap-default-360", clock=clock1.now, sleep=clock1.sleep,
+    )
+    with pytest.raises(SlotsExhausted):
+        call1("T1", [codex])
+    assert sum(clock1.sleeps) <= 360 * 60
+    assert [json.loads(line)["cli"] for line in log1.read_text().splitlines()] == ["codex"]
+
+    # Cumulative per-task cap (max_quota_wait_min=30): 20m + 16m = 36m > 30m fails T1 on second wait,
+    # while T2 gets its own 30m budget.
+    clock2 = FakeClock(datetime(2026, 12, 9, 14, 0, 0))
+    custom_limits = {"task_rounds": 2, "verdict_retries": 1,
+                     "goldfish_timeout_s": 600, "max_quota_wait_min": 30}
+    call2, log2, _ = slot_run(
+        [
+            {"cli": "codex", "exit": 1,
+             "stderr": "ERROR: You've hit your usage limit. Try again at 2:19 PM."},
+            {"cli": "codex", "stdout": "ok after 20m"},
+            {"cli": "claude", "exit": 1,
+             "stderr": "API Error: 429 quota exceeded. Try again at 2:35 PM."},
+            {"cli": "claude", "stdout": "must not run"},
+            {"cli": "agy", "exit": 1,
+             "stderr": "Quota exhausted. Try again at 3:15 PM."},
+            {"cli": "agy", "stdout": "T2 ok after 16m"},
+        ],
+        "cap-cumulative", clock=clock2.now, sleep=clock2.sleep, limits=custom_limits,
+    )
+    assert call2("T1", [codex], persona="requirements_logic") == codex
+    with pytest.raises(SlotsExhausted):
+        call2("T1", [claude], persona="tests_ci")
+    assert 20 * 60 <= sum(clock2.sleeps) <= 30 * 60
+    assert [json.loads(line)["cli"] for line in log2.read_text().splitlines()] == [
+        "codex", "codex", "claude",
+    ]
+
+    clock2.current = datetime(2026, 12, 9, 15, 0, 0)
+    clock2.sleeps.clear()
+    assert call2("T2", [agy], persona="requirements_logic") == agy
+    assert sum(clock2.sleeps) == pytest.approx(16 * 60)
+
+
+def test_no_reset_time_fails_as_before(slot_run):
+    """R3: When all slots fail with RATE_LIMITED without a parseable reset time, fail immediately without quota waiting or top-level retry."""
+    from lemma.slots import SlotsExhausted
+
+    codex = {"cli": "codex", "model": "gpt-a", "effort": "high", "family": "gpt"}
+    claude = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
+    clock = FakeClock(datetime(2026, 12, 9, 14, 0, 0))
+    steps = [
+        {"cli": "codex", "exit": 1, "stderr": "429 Too Many Requests"},
+        {"cli": "codex", "exit": 1, "stderr": "429 Too Many Requests"},
+        {"cli": "claude", "exit": 1, "stderr": "API Error: 429 rate_limit_error. Try again later."},
+        {"cli": "claude", "exit": 1, "stderr": "API Error: 429 rate_limit_error. Try again later."},
+    ]
+    call, log, store = slot_run(steps, "no-reset", clock=clock.now, sleep=clock.sleep)
+    with pytest.raises(SlotsExhausted) as exc:
+        call("T1", [codex, claude])
+    assert exc.value.reason == "rate_limited"
+    assert [s for s in clock.sleeps if s > 0] == []
+    assert [json.loads(line)["cli"] for line in log.read_text().splitlines()] == [
+        "codex", "codex", "claude", "claude",
+    ]
+    assert store.load()["tasks"]["T1"]["notes"] == []
+
+
+def test_wait_note_recorded(slot_run):
+    """R3: Quota wait logs one status line and records task note 'waiting for <cli> quota until HH:MM'."""
+    claude = {"cli": "claude", "model": "opus", "effort": "high", "family": "claude"}
+    codex = {"cli": "codex", "model": "gpt-a", "effort": "high", "family": "gpt"}
+    clock = FakeClock(datetime(2026, 12, 9, 13, 0, 20))
+    steps = [
+        {"cli": "claude", "exit": 1,
+         "stderr": "API Error: 429 rate_limit_error. Try again at 2:30 PM."},
+        {"cli": "codex", "exit": 1,
+         "stderr": "ERROR: You've hit your usage limit. Try again at 2:04 PM."},
+        {"cli": "claude", "stdout": "ok"},
+        {"cli": "codex", "stdout": "ok"},
+    ]
+    call, _, store = slot_run(steps, "wait-note", clock=clock.now, sleep=clock.sleep)
+    chosen = call("T1", [claude, codex])
+    assert chosen in (claude, codex)
+    assert sum(clock.sleeps) == pytest.approx(64 * 60 + 40)
+
+    state = store.load()
+    expected_note = "waiting for codex quota until 14:05"
+    assert state["tasks"]["T1"]["notes"] == [expected_note]
+    events = [e["message"] for e in state["events"] if e["task"] == "T1"]
+    assert 1 <= sum(expected_note in m for m in events) <= 2
+
