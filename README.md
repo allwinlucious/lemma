@@ -10,7 +10,7 @@ Status: local mode works now. Remote mode (push, pull requests, CI as the gate) 
 
 - Python 3.9 or newer (standard library only).
 - git.
-- Supported model CLIs are Claude Code, Codex, Antigravity (agy), and Cursor (`cursor-agent`). Lemma v1 uses Cursor only for read-only roles such as reviews because it cannot enforce worktree-only edits. Lemma runs Cursor in Ask mode.
+- Supported model CLIs are Claude Code, Codex, Antigravity (agy), and Cursor (`cursor-agent`). Lemma runs Cursor reviewers in Ask mode (read-only) and Cursor writers (test writer, builder, fixer) with `--sandbox enabled`, which blocks the network and writes to your home folder; Lemma never passes `--force`. Known limits: Cursor's sandbox still allows writes under the system temp folders (even in Ask mode) and reads elsewhere on disk, looser than Lemma's Claude and Codex setups, so keep it in `last_resort_clis`. List Cursor in `last_resort_clis` to place its eligible models after models from other eligible CLIs.
 - At least two supported model CLIs, each signed in. Two families are enough for full independence, if both can do editing work. Antigravity (agy) 1.5.25 cannot keep edits inside the worktree, so Lemma uses it only for read-only roles (reviewers, lead questions). A Claude Code + agy setup therefore runs degraded: one family writes both tests and code, and reviewers still come from the other family.
 
 ## Install
@@ -54,7 +54,7 @@ The lineup is fixed at approval. Fallbacks only move to models that keep family 
 
 What Lemma enforces, and what it does not:
 
-- Read-only roles cannot write. Edit roles can write inside their own worktree, and Claude Code edit roles can also write to Claude's own per-user temporary directory through Bash. Lemma uses each CLI's sandbox or permission flags and skips CLIs that cannot enforce the role. Network is off for Claude Code and Codex edit roles. agy has no network switch.
+- Read-only roles cannot write. Edit roles can write inside their own worktree, and Claude Code edit roles can also write to Claude's own per-user temporary directory through Bash. Lemma uses each CLI's sandbox or permission flags and skips CLIs that cannot enforce the role. Network is off for Claude Code, Codex and Cursor edit roles. agy has no network switch.
 - Reading is not confined everywhere. Codex's read-only sandbox blocks writes and network, not reads: a codex goldfish can read any file your user can read. Claude Code reviewers are confined to their directory plus the diff's directory; agy reviewers get the same through per-run read grants.
 - agy goldfish run with your own agy configuration (settings, MCP servers, plugins): agy 1.5.25 has no flag to ignore it. Claude Code and Codex goldfish ignore your user config.
 - Each goldfish gets the shared environment variables in `data/env_allow.json` and only its CLI's own entries. Claude Code gets `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` and `CLAUDE_CONFIG_DIR`. Codex gets `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `CODEX_HOME`. agy gets `GEMINI_API_KEY`, `GOOGLE_API_KEY` and `GOOGLE_CLOUD_PROJECT`. Cursor gets `CURSOR_API_KEY` and `GROK_BUILD_API_KEY`. Lemma filters out other credential and provider variables, including Bedrock and Vertex switches and cloud credential file paths. Sign in through the CLI's own login.

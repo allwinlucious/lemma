@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 # cursor-agent --help (2026.12.04-3564be9) identifies --mode ask as its read-only mode.
+# Edit roles run with --sandbox enabled and never --force/--yolo. Verified on macOS
+# (2026-12-08): edits and shell writes outside the workspace and the temp dir are refused
+# (including the worktree's .git/config), and network access is blocked.
 import re
 from pathlib import Path
 
 from lemma.adapters.agy import BIG_PROMPT
-from lemma.adapters.base import Adapter
+from lemma.adapters.base import ROLE_READ_ONLY, Adapter
 
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -17,8 +20,8 @@ class CursorAdapter(Adapter):
     binary = "cursor-agent"
 
     def capabilities(self):
-        return {"read_only": True, "worktree_edits": False,
-                "network_off": False, "per_run_grants": True}
+        return {"read_only": True, "worktree_edits": True,
+                "network_off": True, "per_run_grants": True}
 
     @staticmethod
     def model_id(slot):
@@ -29,8 +32,12 @@ class CursorAdapter(Adapter):
         return model
 
     def argv(self, role, slot, cwd, prompt, out_file, timeout_s, read_dirs=()):
-        argv = [self.binary, "-p", "--output-format", "text", "--model", self.model_id(slot),
-                "--mode", "ask", "--trust", "--workspace", str(Path(cwd).resolve())]
+        argv = [self.binary, "-p", "--output-format", "text", "--model", self.model_id(slot)]
+        if role in ROLE_READ_ONLY:
+            argv += ["--mode", "ask"]
+        else:
+            argv += ["--sandbox", "enabled"]
+        argv += ["--trust", "--workspace", str(Path(cwd).resolve())]
         if role != "blind_reviewer":
             for directory in read_dirs:
                 argv.extend(["--add-dir", str(Path(directory).resolve())])

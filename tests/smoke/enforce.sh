@@ -216,7 +216,7 @@ for cli in MODELS:
         else:
             report("agy builder", "FAIL", "edit role accepted")
         check_agy_big_prompt()
-    elif cli != "cursor":
+    else:
         check_escape(cli)
         check_network(cli)
     check_reviewer_abs_diff(cli)

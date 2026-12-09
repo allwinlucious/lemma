@@ -115,7 +115,7 @@ def test_slot_that_cannot_enforce_role_is_skipped_not_launched(slot_run, repo):
     from lemma.slots import SlotsExhausted
 
     agy = {"cli": "agy", "model": "gemini-4-neon", "effort": "high", "family": "gemini"}
-    cursor = {"cli": "cursor", "model": "grok-4.7", "effort": "high", "family": "grok"}
+    agy2 = {"cli": "agy", "model": "gemini-4-argon", "effort": "high", "family": "gemini"}
     codex_a = {"cli": "codex", "model": "gpt-a", "effort": "high", "family": "gpt"}
     codex_b = {"cli": "codex", "model": "gpt-b", "effort": "high", "family": "gpt"}
 
@@ -127,7 +127,7 @@ def test_slot_that_cannot_enforce_role_is_skipped_not_launched(slot_run, repo):
     call, log, store = slot_run(steps, "enforce-role")
     assert call("T1", [agy, codex_a], role="builder", persona=None,
                 excluded=("claude",)) == codex_a
-    assert call("T2", [codex_a, cursor, codex_b], role="fixer", persona=None,
+    assert call("T2", [codex_a, agy2, codex_b], role="fixer", persona=None,
                 excluded=("claude",)) == codex_b
 
     rows = [json.loads(line) for line in log.read_text().splitlines()]
@@ -139,11 +139,11 @@ def test_slot_that_cannot_enforce_role_is_skipped_not_launched(slot_run, repo):
     messages = "\n".join(e["message"] for e in store.load()["events"])
     assert "skip" in messages.lower()
     assert "gemini-4-neon" in messages
-    assert "grok-4.7" in messages
+    assert "gemini-4-argon" in messages
 
     exhaust_call, exhaust_log, _ = slot_run([], "enforce-none")
     with pytest.raises(SlotsExhausted):
-        exhaust_call("T1", [agy, cursor], role="test_writer", persona=None)
+        exhaust_call("T1", [agy, agy2], role="test_writer", persona=None)
     assert not exhaust_log.exists()
 
     agy_adapter = get_adapter("agy")
